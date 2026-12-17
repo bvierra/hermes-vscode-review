@@ -50,6 +50,10 @@ MIGRATE_UNIT="$MIGRATE_HOME/.config/systemd/user/hermes-review-broker.service"
 HERMESPY_HOME="$WORK/home-hermespy"
 HERMESPY_STUBS="$WORK/stubs-hermespy"
 HERMESPY_PYTHON="$WORK/hermes-venv/bin/python"
+# A machine whose `hermes` is Hermes's shell launcher: see make_fixtures.
+RUNTIME_HOME="$WORK/home-runtime"
+RUNTIME_STUBS="$WORK/stubs-runtime"
+RUNTIME_PYTHON="$WORK/hermes-store/bin/python3"
 
 # A macOS-like machine: no systemctl anywhere on PATH. Its PATH is this one
 # directory of links to the real tools the script needs, because the real
@@ -267,6 +271,41 @@ EOF
 		write_stub "$HERMESPY_STUBS/$tool"
 	done
 	chmod +x "$HERMESPY_PYTHON" "$HERMESPY_STUBS/hermes" "$HERMESPY_STUBS/python3"
+
+	# A machine whose `hermes` is Hermes's own shell launcher: a #!/bin/sh
+	# script around a bare interpreter that has no aiohttp of its own (its
+	# dependencies are added at start-up), and which prints the command that
+	# starts that runtime when asked with --print-runtime-command. The
+	# runtime "python" hands the uninstall's rewrite of that command to a
+	# real python3, and writes down the command it is finally exec'd with.
+	mkdir -p "$RUNTIME_HOME/.hermes/plugins" "$RUNTIME_STUBS" "$(dirname "$RUNTIME_PYTHON")"
+	local real_python3
+	# The interpreter itself, not a shim (a mise shim on the developer's
+	# PATH would not work under the cases' PATH).
+	real_python3="$(python3 -c 'import sys; print(sys.executable)')"
+	cat >"$RUNTIME_PYTHON" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *"import aiohttp"* ]]; then exit 1; fi
+if ((\$# == 5)); then exec "$real_python3" "\$@"; fi
+echo "PORT=\${HERMES_REVIEW_PORT:-} \$*" >>"\$HOME/calls.log"
+exit 0
+EOF
+	cat >"$RUNTIME_STUBS/hermes" <<EOF
+#!/bin/sh
+# Hermes's launcher; it answers --print-runtime-command.
+if [ "\$1" = --print-runtime-command ]; then
+	printf '["%s", "-I", "-c", "import runpy; runpy.run_module(%s)", "stop"]\n' \\
+		"$RUNTIME_PYTHON" "'hermes_review_broker'"
+	exit 0
+fi
+echo "hermes \$*" >>"\$HOME/calls.log"
+exit 0
+EOF
+	cp "$WORK/stubs-noaiohttp/python3" "$RUNTIME_STUBS/python3"
+	for tool in npm npx systemctl code node; do
+		write_stub "$RUNTIME_STUBS/$tool"
+	done
+	chmod +x "$RUNTIME_PYTHON" "$RUNTIME_STUBS/hermes" "$RUNTIME_STUBS/python3"
 
 	# The macOS-like machine: links to the real tools, and no systemctl.
 	mkdir -p "$MAC_HOME/.hermes/plugins" "$MAC_BIN"
@@ -726,6 +765,29 @@ case_uninstall_stops_the_broker_with_hermes_python() {
 	stopped="$(grep -n -m1 -- "-m hermes_review_broker stop" "$HERMESPY_HOME/calls.log" | cut -d: -f1 || true)"
 	if [[ -z $disabled || -z $stopped ]] || ((stopped < disabled)); then
 		fail "the stop did not run after the disable: $(cat "$HERMESPY_HOME/calls.log" 2>/dev/null)"
+	fi
+	pass "$CASE"
+}
+
+# Hermes's own shell launcher names no python on its #! line, and its bare
+# interpreter has no aiohttp until Hermes's start-up adds its dependencies.
+# The launcher says how it starts that runtime, and the uninstall runs the
+# broker's stop in it, with the plugin directory on sys.path.
+case_uninstall_stops_the_broker_through_the_hermes_runtime() {
+	CASE="uninstall stops the broker through Hermes's runtime command"
+	local repo="$WORK/repo-ext"
+	rm -f "$RUNTIME_HOME/calls.log"
+	TEST_HOME="$RUNTIME_HOME"
+	TEST_STUBS="$RUNTIME_STUBS"
+	run_install "$repo" --uninstall --profiles default --skip-extension
+	assert_rc_zero
+	assert_no_stub_ran
+	assert_stderr_absent "cannot stop a running broker"
+	assert_contains "--print-runtime-command"
+	assert_stderr_absent "continuing (its own message"
+	local want="PORT=47913 -I -c import sys; sys.path.insert(0, '$repo/plugin/vscode-review'); import runpy; runpy.run_module('hermes_review_broker') stop"
+	if ! grep -qxF -- "$want" "$RUNTIME_HOME/calls.log" 2>/dev/null; then
+		fail "the stop did not run in Hermes's runtime: $(cat "$RUNTIME_HOME/calls.log" 2>/dev/null)"
 	fi
 	pass "$CASE"
 }
@@ -1252,6 +1314,7 @@ EOF
 	case_uninstall_stops_the_broker_with_python3
 	case_uninstall_stops_the_broker_with_hermes_python
 	case_uninstall_skips_a_hermes_python_without_aiohttp
+	case_uninstall_stops_the_broker_through_the_hermes_runtime
 	case_uninstall_without_aiohttp_warns
 	case_macos_without_systemctl
 	case_single_profile

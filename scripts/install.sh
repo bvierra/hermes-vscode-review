@@ -638,19 +638,56 @@ python_has_aiohttp() {
 # `env` shebang names no particular interpreter and is passed over (the
 # python3 on PATH is tried next anyway); so is anything that is not a script.
 hermes_shebang_python() {
-	local bin="${HERMES_BIN:-}" line interp
-	if [[ -z $bin || $bin != */* ]]; then
-		bin="$(command -v hermes 2>/dev/null || true)"
-	fi
-	[[ -n $bin && -f $bin ]] || return 1
+	local bin line interp
+	bin="$(hermes_entry_point)" || return 1
 	# Bounded, so a binary entry point is not read whole.
 	IFS= read -r -n 512 line <"$bin" 2>/dev/null || [[ -n ${line:-} ]] || return 1
 	line="${line%$'\r'}"
 	[[ $line == '#!'* ]] || return 1
 	read -r interp _ <<<"${line#\#!}"
-	[[ -n $interp && ${interp##*/} != env ]] || return 1
+	# Only a python: `env` names no particular interpreter, and a shell is
+	# Hermes's own launcher, which hermes_runtime_command handles.
+	[[ -n $interp && ${interp##*/} == python* ]] || return 1
 	printf '%s\n' "$interp"
 }
+
+# The `hermes` file to look inside: the one already resolved, else PATH's.
+hermes_entry_point() {
+	local bin="${HERMES_BIN:-}"
+	if [[ -z $bin || $bin != */* ]]; then
+		bin="$(command -v hermes 2>/dev/null || true)"
+	fi
+	[[ -n $bin && -f $bin ]] || return 1
+	printf '%s\n' "$bin"
+}
+
+# Hermes's own launcher is a shell script around a bare interpreter whose
+# dependencies, aiohttp among them, are only added as Hermes starts, so its
+# #! line names no usable python. It does say how it starts that runtime:
+# `hermes --print-runtime-command` prints the command as a JSON list,
+# [python, "-I", "-c", code, args...]. This prints that list for the broker's
+# stop, or fails when the launcher does not offer it (asked only of a
+# launcher whose text mentions the option, so nothing else is run).
+RUNTIME_JSON_RE='^\["(/[^"\\]+)", "-I", "-c", '
+
+hermes_runtime_command() {
+	local bin content="" json
+	bin="$(hermes_entry_point)" || return 1
+	IFS= read -r -d '' -n 65536 content <"$bin" 2>/dev/null || true
+	[[ $content == *--print-runtime-command* ]] || return 1
+	json="$("$bin" --print-runtime-command --module hermes_review_broker -- stop 2>/dev/null)" || return 1
+	[[ $json =~ $RUNTIME_JSON_RE && -x ${BASH_REMATCH[1]} ]] || return 1
+	printf '%s\n' "$json"
+}
+
+# Runs Hermes's runtime command (argv[1], the JSON list) with one change:
+# the plugin directory (argv[2]) goes on sys.path first, which is where the
+# broker package is. The command itself pops PYTHONPATH, so the environment
+# cannot carry it.
+RUNTIME_STOP='import json, os, sys
+cmd = json.loads(sys.argv[1])
+cmd[3] = "import sys; sys.path.insert(0, %r); " % sys.argv[2] + cmd[3]
+os.execv(cmd[0], cmd)'
 
 # A python that can run the broker's own CLI, which imports aiohttp: the
 # broker project's dev venv when there is one, then Hermes's own Python (what
@@ -683,14 +720,20 @@ broker_cli_python() {
 # start it again until it is restarted, which the closing message says.
 stop_broker() {
 	printf '\n== broker ==\n'
-	local py
-	if ! py="$(broker_cli_python)"; then
-		warn "cannot stop a running broker: no python with aiohttp found (tried broker/.venv, the python in the hermes entry point's #! line, and python3). If one is running, end its process (python -m hermes_review_broker serve) by hand."
+	local py json
+	if py="$(broker_cli_python)"; then
+		run_tolerant env "PYTHONPATH=$REPO_ROOT/plugin/$PLUGIN_ID" \
+			"HERMES_REVIEW_HOME=$BROKER_HOME" "HERMES_REVIEW_PORT=$BROKER_PORT" \
+			"$py" -m hermes_review_broker stop
 		return 0
 	fi
-	run_tolerant env "PYTHONPATH=$REPO_ROOT/plugin/$PLUGIN_ID" \
-		"HERMES_REVIEW_HOME=$BROKER_HOME" "HERMES_REVIEW_PORT=$BROKER_PORT" \
-		"$py" -m hermes_review_broker stop
+	if json="$(hermes_runtime_command)" && [[ $json =~ $RUNTIME_JSON_RE ]]; then
+		run_note "no python with aiohttp of its own; running the stop in Hermes's runtime (hermes --print-runtime-command)"
+		run_tolerant env "HERMES_REVIEW_HOME=$BROKER_HOME" "HERMES_REVIEW_PORT=$BROKER_PORT" \
+			"${BASH_REMATCH[1]}" -I -c "$RUNTIME_STOP" "$json" "$REPO_ROOT/plugin/$PLUGIN_ID"
+		return 0
+	fi
+	warn "cannot stop a running broker: no python with aiohttp found (tried broker/.venv, the python in the hermes entry point's #! line, python3, and hermes --print-runtime-command). If one is running, end its process (python -m hermes_review_broker serve) by hand."
 }
 
 uninstall_plugin() {

@@ -395,7 +395,8 @@ doesn't read them (see **Moving the port or the data directory** under [Configur
 In every profile it disables the plugin, unsets `allow_gateway_injection` and removes the symlink.
 Then it stops the running broker with the broker's own `stop` command. That needs a Python with
 aiohttp: `broker/.venv` if you ran `mise run setup:broker`, else Hermes's own Python (the interpreter
-on the `#!` line of the `hermes` command), else a `python3` that has it; with none it warns. It also
+on the `#!` line of the `hermes` command), else a `python3` that has it, else Hermes's runtime as
+`hermes --print-runtime-command` reports it (Hermes's own launcher); with none it warns. It also
 uninstalls the VS Code extension. Steps that undo something already gone only warn, so the uninstall
 can be run twice.
 
