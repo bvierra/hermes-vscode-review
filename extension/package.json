@@ -2,7 +2,7 @@
   "name": "hermes-review",
   "displayName": "Hermes Reviews",
   "description": "Review Hermes's working-tree snapshots as diffs, and comment on them.",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "private": true,
   "publisher": "hermes",
   "license": "MIT",
