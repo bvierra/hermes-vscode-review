@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        # Git Bash on Windows, so `cd` and the commands read the same everywhere.
+        shell: bash
+    env:
+      # The tests build their own git repositories and commit in them.
+      GIT_AUTHOR_NAME: CI
+      GIT_AUTHOR_EMAIL: ci@example.invalid
+      GIT_COMMITTER_NAME: CI
+      GIT_COMMITTER_EMAIL: ci@example.invalid
+      # Every uv run below uses the Python set up here, not one uv downloads.
+      UV_PYTHON: "3.12"
+      PYTHONUTF8: "1"
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Broker tests
+        run: |
+          cd broker
+          uv sync
+          uv run pytest -q -p no:cacheprovider -rs
+
+      - name: Plugin tests
+        run: |
+          cd plugin/vscode-review
+          uv run --no-project --with pytest --with aiohttp python -m pytest tests -q -p no:cacheprovider -rs
+
+      - name: Extension tests and typecheck
+        run: |
+          cd extension
+          npm ci
+          npm test
+          npm run typecheck
+
+      - name: Installer tests
+        if: runner.os == 'Linux'
+        run: bash scripts/test_install.sh
+
+      - name: shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck scripts/*.sh
