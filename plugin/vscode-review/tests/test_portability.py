@@ -94,12 +94,16 @@ def test_kill_on_posix_falls_back_to_the_process_when_the_group_is_gone(monkeypa
     def gone(pid):
         raise ProcessLookupError(pid)
 
+    groups: list = []
     monkeypatch.setattr(os, "getpgid", gone, raising=False)
+    # Not defined on Windows, where this branch is still exercised.
+    monkeypatch.setattr(os, "killpg", lambda *a: groups.append(a), raising=False)
     proc = FakeProcess()
 
     snap._kill_group(proc)
 
     assert proc.killed == 1
+    assert groups == []
 
 
 # -- starting git and the editor ----------------------------------------------
@@ -207,12 +211,17 @@ def test_find_code_on_macos_finds_the_app_bundle(tmp_path, monkeypatch, find):
     system = tmp_path / "Applications" / bundle
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
+    # expanduser reads USERPROFILE, not HOME, when the tests run on Windows.
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr(
         tools_module, "MACOS_CODE_PATHS", (str(system), tools_module.MACOS_CODE_PATHS[1])
     )
     per_user = _launcher(home / "Applications" / bundle)
 
-    assert find() == os.path.expanduser(f"~/Applications/{bundle}") == str(per_user)
+    # Compared as paths: on a Windows host expanduser joins with "/" after
+    # the home directory's "\\" separators.
+    assert find() == os.path.expanduser(f"~/Applications/{bundle}")
+    assert Path(find()) == per_user
 
     _launcher(system)
     find.cache_clear()
