@@ -43,7 +43,7 @@ class RecordingPopen:
         self.returncode = 0
 
     def communicate(self, input=None, timeout=None):
-        return "", ""
+        return b"", b""
 
 
 @pytest.fixture

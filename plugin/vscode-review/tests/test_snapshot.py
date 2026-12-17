@@ -622,3 +622,19 @@ def test_git_never_inherits_the_caller_s_stdin(tmp_path):
         os.close(reader)
 
     assert hashed.strip() == empty, "git read what was meant for Hermes"
+
+
+def test_git_gets_stdin_byte_for_byte(tmp_path):
+    """``update-ref --stdin`` rejects a line that ends in ``\\r\\n``.
+
+    A text-mode pipe on Windows writes every ``\\n`` as ``\\r\\n``, and git
+    then refuses the whole batch, so what git is handed must be exactly the
+    bytes of the string, on every platform.
+    """
+    repo = seeded_repo(tmp_path)
+
+    hashed = snap._run(
+        str(repo), ["hash-object", "--stdin"], timeout=10, stdin_text="delete a\nb\n"
+    ).stdout
+
+    assert hashed.strip() == "c726def899eea1dfdeffaf230247fed263d28d05"

@@ -119,12 +119,16 @@ def _run(
         stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        # Bytes, not text: a text-mode pipe on Windows writes each "\n" as
+        # "\r\n", and ``update-ref --stdin`` rejects every such line.
         env=full_env,
         **procutil.own_group_kwargs(),
     )
     try:
-        out, err = proc.communicate(input=stdin_text, timeout=timeout)
+        raw_out, raw_err = proc.communicate(
+            input=None if stdin_text is None else stdin_text.encode("utf-8"),
+            timeout=timeout,
+        )
     except subprocess.TimeoutExpired:
         _kill_group(proc)
         try:
@@ -132,9 +136,16 @@ def _run(
         except subprocess.TimeoutExpired:
             pass
         raise
+    out, err = _text(raw_out), _text(raw_err)
     if check and proc.returncode != 0:
         raise subprocess.CalledProcessError(proc.returncode, proc.args, out, err)
     return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+def _text(raw: bytes | None) -> str:
+    """git's output as text: UTF-8, whatever the locale says, and newlines
+    left as git wrote them (``\\n`` on every platform)."""
+    return (raw or b"").decode("utf-8", errors="replace")
 
 
 def repo_root(cwd: str, timeout: float = QUERY_TIMEOUT) -> str | None:
