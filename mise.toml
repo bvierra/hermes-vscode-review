@@ -18,7 +18,7 @@ shellcheck = "0.12"
 # A PYTHONPATH from the surrounding shell leaks other projects' packages into
 # the broker's venv and the plugin's tests.
 PYTHONPATH = false
-# Where the dev broker keeps its database and token; never the installed one.
+# Where the dev broker keeps its database and token; never the live one.
 HERMES_REVIEW_DEV_HOME = "{{ config_root }}/.dev/broker"
 HERMES_REVIEW_DEV_PORT = "47914"
 
@@ -33,7 +33,7 @@ description = "Install every dependency: the broker venv and the extension's nod
 depends = ["setup:broker", "setup:extension"]
 
 [tasks."setup:broker"]
-description = "Create broker/.venv with the broker's dependencies and its test tools"
+description = "Create broker/.venv: the broker's dependencies and test tools, for its tests and the broker:* tasks"
 dir = "{{ config_root }}/broker"
 run = "uv sync"
 
@@ -116,21 +116,32 @@ HERMES_REVIEW_HOME="$HERMES_REVIEW_DEV_HOME" HERMES_REVIEW_PORT="$HERMES_REVIEW_
 """
 
 [tasks."broker:restart"]
-description = "Restart the installed broker service, picking up broker code changes"
-run = "systemctl --user restart hermes-review-broker.service && systemctl --user is-active hermes-review-broker.service"
+description = "Stop the running broker; the next Hermes session or tool call starts it again, from the current code"
+dir = "{{ config_root }}/broker"
+run = """
+PYTHONPATH=../plugin/vscode-review .venv/bin/python -m hermes_review_broker stop
+echo "The plugin starts it again on the next Hermes session or review tool call."
+"""
 
 [tasks."broker:status"]
-description = "Is the installed broker up, and does its token work?"
+description = "Is the broker up? Asks its /v1/health (no token needed)"
 run = """
-systemctl --user is-active hermes-review-broker.service || true
-token="$(broker/.venv/bin/python -m hermes_review_broker token)"
-code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" http://127.0.0.1:47913/v1/tree || true)"
-echo "GET /v1/tree -> $code (200 means up, and the token is good)"
+url="http://127.0.0.1:${HERMES_REVIEW_PORT:-47913}/v1/health"
+if body="$(curl -sf --max-time 3 "$url")"; then
+  echo "up: $body"
+else
+  code="$(curl -s -o /dev/null --max-time 3 -w '%{http_code}' "$url" || true)"
+  if [ "$code" = 000 ]; then
+    echo "not running: nothing answers on $url (the plugin starts it on the next Hermes session or review tool call)"
+  else
+    echo "HTTP $code from $url: a broker from before /v1/health (an old systemd one?) or another service holds the port"
+  fi
+fi
 """
 
 [tasks."broker:logs"]
-description = "Follow the installed broker's log"
-run = "journalctl --user -u hermes-review-broker.service -f"
+description = "Follow the broker's log (<data dir>/broker.log)"
+run = 'tail -n 50 -F "${HERMES_REVIEW_HOME:-$HOME/.hermes/plugin-data/vscode-review}/broker.log"'
 
 [tasks."broker:token"]
 description = "Print the token the extension connects with"
@@ -144,11 +155,11 @@ description = "Show every command the install would run; changes nothing"
 run = "bash scripts/install.sh --dry-run"
 
 [tasks.install]
-description = "Install the broker service, the Hermes plugin and the VS Code extension"
+description = "Install the Hermes plugin (which starts the broker) and the VS Code extension; removes an old broker service"
 run = "bash scripts/install.sh"
 
 [tasks.uninstall]
-description = "Remove the broker service, the plugin and the extension (keeps the broker's data)"
+description = "Stop the broker, remove the plugin, the extension and any old broker service (keeps the broker's data)"
 run = "bash scripts/install.sh --uninstall"
 
 # --- housekeeping ----------------------------------------------------------
