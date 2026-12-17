@@ -1,11 +1,41 @@
-broker/.venv/
+# Python
+.venv/
+venv/
 __pycache__/
+*.py[cod]
+*.egg-info/
+build/
 .pytest_cache/
-extension/node_modules/
-extension/dist/
-extension/*.vsix
-.vsix/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
 
-# local review-process notes
-.superpowers/
+# Node / the VS Code extension
+node_modules/
+extension/dist/
+*.vsix
+.vsix/
+*.tsbuildinfo
+coverage/
+npm-debug.log*
+
+# Local secrets and per-machine settings
+.env
+.env.*
+mise.local.toml
+.mise.local.toml
+
+# Editors and OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Local scratch: the dev broker's data and review-process notes
 .dev/
+.superpowers/
