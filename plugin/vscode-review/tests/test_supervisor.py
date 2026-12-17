@@ -341,6 +341,21 @@ def test_a_fresh_spawn_lock_is_respected(home, no_spawn):
     assert (home / "spawn.lock").exists()
 
 
+@pytest.mark.real_supervisor
+def test_a_broker_is_usable_only_once_its_token_is_there(home, monkeypatch):
+    """Health alone is not enough: a caller needs the token to talk to it."""
+    current = supervisor.Health("ours", version=supervisor.vendored_version(), pid=1)
+    monkeypatch.setattr(supervisor, "probe", lambda url, timeout=0: current)
+    home.mkdir()
+    url = f"http://127.0.0.1:{free_port()}"
+
+    reason = supervisor._wait_usable(url, home, time.monotonic() + 0.3, None)
+
+    assert reason is not None and "did not come up" in reason
+    (home / "token").write_text(TOKEN)
+    assert supervisor._wait_usable(url, home, time.monotonic() + 0.3, None) is None
+
+
 # -- when not to spawn -------------------------------------------------------
 
 
