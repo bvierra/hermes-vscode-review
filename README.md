@@ -3,7 +3,7 @@
 **Review what Hermes wrote as a diff in VS Code, comment on the lines, and the comments go back to
 the session that wrote the code.** Hermes replies on each thread and resolves the threads it acted on.
 
-<a href="docs/demo.gif"><img src="docs/demo.gif" width="900" alt="Hermes edits a file and asks for review; a line comment with &quot;Changes requested&quot; goes back to Hermes, which fixes the code and replies on the thread"></a>
+<a href="https://raw.githubusercontent.com/bvierra/hermes-vscode-review/main/docs/demo.gif"><img src="docs/demo.gif" width="900" alt="Hermes edits a file and asks for review; a line comment with &quot;Changes requested&quot; goes back to Hermes, which fixes the code and replies on the thread"></a>
 
 <sub>Click the animation to open it full size.</sub>
 
