@@ -46,6 +46,11 @@ MIGRATE_HOME="$WORK/home-migrate"
 MIGRATE_STUBS="$WORK/stubs-migrate"
 MIGRATE_UNIT="$MIGRATE_HOME/.config/systemd/user/hermes-review-broker.service"
 
+# A machine with Hermes installed and nothing else: see make_fixtures.
+HERMESPY_HOME="$WORK/home-hermespy"
+HERMESPY_STUBS="$WORK/stubs-hermespy"
+HERMESPY_PYTHON="$WORK/hermes-venv/bin/python"
+
 # A macOS-like machine: no systemctl anywhere on PATH. Its PATH is this one
 # directory of links to the real tools the script needs, because the real
 # /usr/bin of a Linux test runner does hold a systemctl.
@@ -237,6 +242,31 @@ echo "STUB EXECUTED: $0 $*" >&2
 exit 97
 EOF
 	chmod +x "$WORK/stubs-aiohttp/python3" "$WORK/stubs-noaiohttp/python3"
+
+	# A machine set up the way the Quick start leaves it: no broker venv and
+	# a python3 on PATH without aiohttp, but a `hermes` entry point whose
+	# shebang is Hermes's own interpreter, which has aiohttp. That interpreter
+	# writes every call down, both the ones it runs as `hermes` (its first
+	# argument is then the entry-point script) and the broker's stop.
+	mkdir -p "$HERMESPY_HOME/.hermes/plugins" "$HERMESPY_STUBS" "$(dirname "$HERMESPY_PYTHON")"
+	cat >"$HERMESPY_PYTHON" <<'EOF'
+#!/usr/bin/env bash
+if [[ " $* " == *"import aiohttp"* ]]; then exit 0; fi
+if [[ ${1:-} == -m ]]; then
+	echo "$0 $* PYTHONPATH=${PYTHONPATH:-}" >>"$HOME/calls.log"
+	exit 0
+fi
+shift
+echo "hermes $*" >>"$HOME/calls.log"
+exit 0
+EOF
+	printf '#!%s\n# the entry point Hermes installs; its interpreter runs it\n' \
+		"$HERMESPY_PYTHON" >"$HERMESPY_STUBS/hermes"
+	cp "$WORK/stubs-noaiohttp/python3" "$HERMESPY_STUBS/python3"
+	for tool in npm npx systemctl code node; do
+		write_stub "$HERMESPY_STUBS/$tool"
+	done
+	chmod +x "$HERMESPY_PYTHON" "$HERMESPY_STUBS/hermes" "$HERMESPY_STUBS/python3"
 
 	# The macOS-like machine: links to the real tools, and no systemctl.
 	mkdir -p "$MAC_HOME/.hermes/plugins" "$MAC_BIN"
@@ -616,6 +646,46 @@ case_uninstall_stops_the_broker_with_python3() {
 	assert_rc_zero
 	assert_no_stub_ran
 	assert_contains "HERMES_REVIEW_PORT=47913 $WORK/stubs-aiohttp/python3 -m hermes_review_broker stop"
+	pass "$CASE"
+}
+
+# The Quick start never builds the broker venv, so on an ordinary machine the
+# Python that can run the stop is the one Hermes itself runs on: the
+# interpreter in the `hermes` entry point's shebang. It comes before a
+# python3 on PATH, which here has no aiohttp.
+case_uninstall_stops_the_broker_with_hermes_python() {
+	CASE="uninstall without the broker venv stops it with Hermes's own python"
+	local repo="$WORK/repo-ext"
+	rm -f "$HERMESPY_HOME/calls.log"
+	TEST_HOME="$HERMESPY_HOME"
+	TEST_STUBS="$HERMESPY_STUBS"
+	run_install "$repo" --uninstall --profiles default --skip-extension
+	assert_rc_zero
+	assert_no_stub_ran
+	assert_stderr_absent "cannot stop a running broker"
+	assert_contains "HERMES_REVIEW_PORT=47913 $HERMESPY_PYTHON -m hermes_review_broker stop"
+	if ! grep -qx -- "$HERMESPY_PYTHON -m hermes_review_broker stop PYTHONPATH=$repo/plugin/vscode-review" \
+		"$HERMESPY_HOME/calls.log" 2>/dev/null; then
+		fail "Hermes's python did not run the broker's stop: $(cat "$HERMESPY_HOME/calls.log" 2>/dev/null)"
+	fi
+	pass "$CASE"
+}
+
+# A `hermes` whose shebang names an interpreter without aiohttp (or an env
+# lookup) is passed over: the stop needs aiohttp, not just a python.
+case_uninstall_skips_a_hermes_python_without_aiohttp() {
+	CASE="a hermes shebang python without aiohttp is not used for the stop"
+	local repo="$WORK/repo-ext" stubs="$WORK/stubs-hermespy-noaiohttp"
+	mkdir -p "$stubs"
+	cp "$HERMESPY_STUBS"/* "$stubs/"
+	printf '#!%s\n' "$WORK/stubs-noaiohttp/python3" >"$stubs/hermes"
+	TEST_HOME="$HERMESPY_HOME"
+	TEST_STUBS="$stubs"
+	run_install "$repo" --dry-run --uninstall --profiles default --skip-extension
+	assert_rc_zero
+	assert_no_stub_ran
+	assert_stderr_contains "cannot stop a running broker"
+	assert_absent "hermes_review_broker stop"
 	pass "$CASE"
 }
 
@@ -1120,6 +1190,8 @@ EOF
 	case_migration_refused_stop_only_warns
 	case_uninstall_stops_the_broker
 	case_uninstall_stops_the_broker_with_python3
+	case_uninstall_stops_the_broker_with_hermes_python
+	case_uninstall_skips_a_hermes_python_without_aiohttp
 	case_uninstall_without_aiohttp_warns
 	case_macos_without_systemctl
 	case_single_profile

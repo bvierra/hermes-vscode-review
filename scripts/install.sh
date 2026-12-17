@@ -585,18 +585,46 @@ print(value if isinstance(value, str) else "")
 ' "$1" "$2"
 }
 
+# True when $1 is an executable python that can import aiohttp.
+python_has_aiohttp() {
+	[[ -n $1 && -x $1 ]] && "$1" -I -c 'import aiohttp' >/dev/null 2>&1
+}
+
+# The interpreter named in the `hermes` entry point's shebang: Hermes's own
+# Python, the one the plugin starts the broker with, so it has aiohttp. An
+# `env` shebang names no particular interpreter and is passed over (the
+# python3 on PATH is tried next anyway); so is anything that is not a script.
+hermes_shebang_python() {
+	local bin="${HERMES_BIN:-}" line interp
+	if [[ -z $bin || $bin != */* ]]; then
+		bin="$(command -v hermes 2>/dev/null || true)"
+	fi
+	[[ -n $bin && -f $bin ]] || return 1
+	# Bounded, so a binary entry point is not read whole.
+	IFS= read -r -n 512 line <"$bin" 2>/dev/null || [[ -n ${line:-} ]] || return 1
+	line="${line%$'\r'}"
+	[[ $line == '#!'* ]] || return 1
+	read -r interp _ <<<"${line#\#!}"
+	[[ -n $interp && ${interp##*/} != env ]] || return 1
+	printf '%s\n' "$interp"
+}
+
 # A python that can run the broker's own CLI, which imports aiohttp: the
-# broker project's dev venv when there is one, else any python3 on PATH that
-# has aiohttp. Hermes's own Python has it too, but nothing here can find that
-# one reliably.
+# broker project's dev venv when there is one, then Hermes's own Python (what
+# a machine set up by the Quick start has), then any python3 on PATH that has
+# aiohttp.
 broker_cli_python() {
 	if [[ -x $BROKER_PYTHON ]]; then
 		printf '%s\n' "$BROKER_PYTHON"
 		return 0
 	fi
 	local found
+	if found="$(hermes_shebang_python)" && python_has_aiohttp "$found"; then
+		printf '%s\n' "$found"
+		return 0
+	fi
 	found="$(command -v python3 2>/dev/null || true)"
-	if [[ -n $found ]] && "$found" -I -c 'import aiohttp' >/dev/null 2>&1; then
+	if python_has_aiohttp "$found"; then
 		printf '%s\n' "$found"
 		return 0
 	fi
@@ -612,7 +640,7 @@ stop_broker() {
 	printf '\n== broker ==\n'
 	local py
 	if ! py="$(broker_cli_python)"; then
-		warn "cannot stop a running broker: no python3 with aiohttp found. If one is running, end its process (python -m hermes_review_broker serve) by hand."
+		warn "cannot stop a running broker: no python with aiohttp found (tried broker/.venv, the python in the hermes entry point's #! line, and python3). If one is running, end its process (python -m hermes_review_broker serve) by hand."
 		return 0
 	fi
 	run_tolerant env "PYTHONPATH=$REPO_ROOT/plugin/$PLUGIN_ID" \
