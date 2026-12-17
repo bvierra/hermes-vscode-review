@@ -61,12 +61,18 @@ def free_port() -> int:
 
 
 async def health_status(port: int) -> int | None:
-    """The status ``/v1/health`` answers with, or None if nothing listens."""
+    """The status ``/v1/health`` answers with, or None if nothing listens.
+
+    Windows takes about 2 s to refuse a connection to a loopback port that
+    nothing listens on (it retries the SYN first), so the timeout is well
+    past that: the refusal arrives, and a server that accepts but never
+    answers still fails the test.
+    """
     try:
         async with aiohttp.ClientSession() as http:
             async with http.get(
                 f"http://127.0.0.1:{port}/v1/health",
-                timeout=aiohttp.ClientTimeout(total=2),
+                timeout=aiohttp.ClientTimeout(total=5),
             ) as resp:
                 return resp.status
     except aiohttp.ClientError:

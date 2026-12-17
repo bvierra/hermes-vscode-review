@@ -14,6 +14,11 @@ from client import BrokerClient, BrokerError, BrokerUnavailable, load_token, pro
 
 TOKEN = "deadbeef"
 
+#: Windows refuses a loopback connection only after about 2 s (it retries the
+#: SYN first), so a client meant to see the refusal waits longer than that.
+#: The plugin's own client waits 5 s by default.
+REFUSAL_TIMEOUT = 5
+
 
 def make_client(fake_broker, **kwargs) -> BrokerClient:
     return BrokerClient(fake_broker.base_url, TOKEN, **kwargs)
@@ -25,7 +30,7 @@ def make_client(fake_broker, **kwargs) -> BrokerClient:
 
 
 def test_client_raises_broker_unavailable_on_refused(dead_port):
-    client = BrokerClient(f"http://127.0.0.1:{dead_port}", TOKEN, timeout=2)
+    client = BrokerClient(f"http://127.0.0.1:{dead_port}", TOKEN, timeout=REFUSAL_TIMEOUT)
 
     with pytest.raises(BrokerUnavailable):
         client.register_session({"session_id": "s1"})
@@ -33,7 +38,7 @@ def test_client_raises_broker_unavailable_on_refused(dead_port):
 
 def test_a_refused_connection_says_the_broker_is_down(dead_port):
     """Refused means nothing was sent, so the caller may safely send it again."""
-    client = BrokerClient(f"http://127.0.0.1:{dead_port}", TOKEN, timeout=2)
+    client = BrokerClient(f"http://127.0.0.1:{dead_port}", TOKEN, timeout=REFUSAL_TIMEOUT)
 
     with pytest.raises(client_module.BrokerDown):
         client.reply("t-1", "hi")
