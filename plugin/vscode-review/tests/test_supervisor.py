@@ -447,6 +447,28 @@ def test_missing_aiohttp_is_reported_once(home, no_spawn, monkeypatch, caplog):
     assert len(reported) == 1
 
 
+@pytest.mark.real_supervisor
+def test_missing_aiohttp_leaves_an_older_broker_running(home, fake_old, no_spawn, monkeypatch):
+    """Stopping a working broker that nothing here can replace would leave none."""
+    home.mkdir()
+    (home / "token").write_text(TOKEN + "\n")
+    old = fake_old("0.1.0")
+    real_find_spec = supervisor.importlib.util.find_spec
+
+    def find_spec(name, *args, **kwargs):
+        if name == "aiohttp":
+            return None
+        return real_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(supervisor.importlib.util, "find_spec", find_spec)
+
+    assert supervisor.ensure_broker(5.0, url=old.url, home=home) == supervisor.NO_AIOHTTP
+
+    assert "/v1/shutdown" not in old.posts()
+    assert health(old.url)["version"] == "0.1.0"
+    assert no_spawn == []
+
+
 # -- how it spawns -----------------------------------------------------------
 
 

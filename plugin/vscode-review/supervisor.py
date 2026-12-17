@@ -383,6 +383,15 @@ def _ensure(
         log.warning("vscode-review: %s (health answered %s)", reason, health.status)
         return reason
 
+    # Before anything is stopped: an older broker that still works is better
+    # than none, and none is what stopping it would leave if this Python
+    # cannot run the broker.
+    if importlib.util.find_spec("aiohttp") is None:
+        if not _AIOHTTP_REPORTED:
+            _AIOHTTP_REPORTED = True
+            log.warning("vscode-review: %s", NO_AIOHTTP)
+        return NO_AIOHTTP
+
     if health.kind == "ours":
         # Older than ours: ask it to go, then take its place.
         _attempted(None)
@@ -394,12 +403,6 @@ def _ensure(
             time.sleep(POLL_EVERY)
         log.info("vscode-review stopped review broker %s to start %s", health.version,
                  vendored_version())
-
-    if importlib.util.find_spec("aiohttp") is None:
-        if not _AIOHTTP_REPORTED:
-            _AIOHTTP_REPORTED = True
-            log.warning("vscode-review: %s", NO_AIOHTTP)
-        return NO_AIOHTTP
 
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
     if not acquire_lock(home):
