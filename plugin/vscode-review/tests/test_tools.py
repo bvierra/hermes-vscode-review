@@ -35,6 +35,14 @@ def git(root: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
+def toplevel(root: Path) -> str:
+    """``root`` the way git prints it, which is how the plugin keeps it.
+
+    On Windows that is ``C:/Users/...``, not ``str(Path)``'s ``C:\\Users\\...``.
+    """
+    return git(root, "rev-parse", "--show-toplevel")
+
+
 @pytest.fixture
 def repo(tmp_path) -> Path:
     root = tmp_path / "repo"
@@ -333,7 +341,7 @@ def test_a_session_moved_into_a_repo_is_picked_up(make_plugin, fake_broker, repo
     ctx.start()
 
     [registered] = registrations(fake_broker)
-    assert registered.body["repo_root"] == str(repo)
+    assert registered.body["repo_root"] == toplevel(repo)
 
 
 def test_a_session_moved_to_another_repo_follows_it(plugin, repo, fake_broker, tmp_path):
@@ -343,7 +351,7 @@ def test_a_session_moved_to_another_repo_follows_it(plugin, repo, fake_broker, t
     plugin.start()
 
     roots = [r.body["repo_root"] for r in registrations(fake_broker)]
-    assert roots[-1] == str(other)
+    assert roots[-1] == toplevel(other)
     # Its diffs are taken against the new repository, not the old one's commit.
     assert registrations(fake_broker)[-1].body["base_commit"] == git(other, "rev-parse", "HEAD")
     (other / "notes.txt").write_text("changed\n")
@@ -628,7 +636,7 @@ def test_on_session_start_does_not_wait_for_git_or_the_broker(
         lambda: len(fake_broker.taken("POST", r"/v1/sessions")) == 1,
         what="the registration the hook handed over",
     )
-    assert tools_module.sessions()[SESSION_ID].repo_root == str(repo)
+    assert tools_module.sessions()[SESSION_ID].repo_root == toplevel(repo)
 
 
 def test_a_turn_ending_behind_a_slow_registration_still_snapshots(
@@ -909,7 +917,7 @@ def test_review_request_launches_code_with_repo_root(plugin, repo, fake_broker, 
     assert answer["files"] == 1
     assert isinstance(answer["snapshot_seq"], int)
     argv, kwargs = launches[0]
-    assert argv == [CODE_PATH, str(repo)]
+    assert argv == [CODE_PATH, toplevel(repo)]
     # Its own session (POSIX) or process group (Windows): a Ctrl-C in Hermes's
     # terminal must not close the editor.
     for key, value in procutil.own_group_kwargs().items():
@@ -941,11 +949,11 @@ def test_review_request_can_point_at_another_worktree(plugin, repo, fake_broker,
     )
 
     assert answer["success"] is True, answer
-    assert registrations(fake_broker)[-1].body["repo_root"] == str(other)
+    assert registrations(fake_broker)[-1].body["repo_root"] == toplevel(other)
     posted = snapshots(fake_broker)[-1].body
     assert posted["base_commit"] == fork
     assert [f["path"] for f in posted["files"]] == ["feature.txt"]
-    assert launches[-1][0] == [CODE_PATH, str(other)]
+    assert launches[-1][0] == [CODE_PATH, toplevel(other)]
 
     # The next turn still snapshots the worktree, though the session's own
     # directory is the first repository.
@@ -1019,7 +1027,7 @@ def test_review_request_registers_a_session_the_hooks_never_did(
     assert answer["success"] is True
     registered = fake_broker.taken("POST", r"/v1/sessions")
     assert [rec.body["session_id"] for rec in registered] == [SESSION_ID]
-    assert registered[0].body["repo_root"] == str(repo)
+    assert registered[0].body["repo_root"] == toplevel(repo)
 
 
 def test_review_request_reposts_even_when_unchanged(plugin, repo, fake_broker, launches):
@@ -1483,7 +1491,7 @@ def test_prune_never_runs_on_the_hook_thread(plugin, repo, pruned, fake_broker):
     plugin.end_turn()
 
     assert len(pruned) == 1, pruned
-    assert pruned[0]["repo"] == str(repo)
+    assert pruned[0]["repo"] == toplevel(repo)
     assert pruned[0]["thread"] is not threading.current_thread()
     assert pruned[0]["thread"] is not threading.main_thread()
     assert snapshots(fake_broker), "the snapshot itself still posted"
