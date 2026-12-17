@@ -425,6 +425,10 @@ def _wait_usable(
     """Wait for a current health answer AND the token file, within the deadline."""
     while True:
         if process is not None and process.poll() is not None:
+            # It may have lost the port to a broker another process started
+            # a moment earlier, which is just as good: look once more.
+            if is_current(probe(url)) and read_token(home):
+                return None
             return (
                 f"the review broker exited as it started (exit {process.returncode}); "
                 f"see {home / 'broker.log'}"

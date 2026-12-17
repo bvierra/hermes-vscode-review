@@ -363,6 +363,30 @@ def test_a_broker_is_usable_only_once_its_token_is_there(home, monkeypatch):
     assert supervisor._wait_usable(url, home, time.monotonic() + 0.3, None) is None
 
 
+@pytest.mark.real_supervisor
+def test_a_spawn_that_loses_the_bind_still_finds_the_running_broker(home, fake_old):
+    """Another process's broker took the port first: ours exits, theirs serves."""
+    home.mkdir()
+    (home / "token").write_text(TOKEN + "\n")
+    running = fake_old(supervisor.vendored_version())
+    loser = subprocess.Popen([sys.executable, "-c", "raise SystemExit(1)"])
+    loser.wait(timeout=10)  # it has exited before the first look
+
+    assert supervisor._wait_usable(running.url, home, time.monotonic() + 5, loser) is None
+
+
+@pytest.mark.real_supervisor
+def test_a_spawn_that_exits_with_nothing_answering_is_reported(home):
+    home.mkdir()
+    url = f"http://127.0.0.1:{free_port()}"
+    loser = subprocess.Popen([sys.executable, "-c", "raise SystemExit(3)"])
+    loser.wait(timeout=10)
+
+    reason = supervisor._wait_usable(url, home, time.monotonic() + 5, loser)
+
+    assert reason is not None and "exited as it started (exit 3)" in reason
+
+
 # -- when not to spawn -------------------------------------------------------
 
 
