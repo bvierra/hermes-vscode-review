@@ -1,0 +1,11 @@
+broker/.venv/
+__pycache__/
+.pytest_cache/
+extension/node_modules/
+extension/dist/
+extension/*.vsix
+.vsix/
+
+# local review-process notes
+.superpowers/
+.dev/

@@ -1,0 +1,157 @@
+# Toolchain and developer tasks for the Hermes ⇄ VS Code diff review stack.
+#
+#   mise install          # python, node, uv, shellcheck at the versions below
+#   mise run setup        # broker venv + extension node_modules
+#   mise run check        # everything CI would run
+#   mise tasks            # the full list
+#
+# The plugin itself runs inside Hermes's own Python and uses the stdlib only;
+# the Python here is for the broker and for running the plugin's tests.
+
+[tools]
+python = "3.12"
+node = "24"
+uv = "0.13"
+shellcheck = "0.12"
+
+[env]
+# A PYTHONPATH from the surrounding shell leaks other projects' packages into
+# the broker's venv and the plugin's tests.
+PYTHONPATH = false
+# Where the dev broker keeps its database and token; never the installed one.
+HERMES_REVIEW_DEV_HOME = "{{ config_root }}/.dev/broker"
+HERMES_REVIEW_DEV_PORT = "47914"
+
+[settings]
+# Tasks run their `depends` in parallel; the test suites are independent.
+jobs = 4
+
+# --- setup -----------------------------------------------------------------
+
+[tasks.setup]
+description = "Install every dependency: the broker venv and the extension's node_modules"
+depends = ["setup:broker", "setup:extension"]
+
+[tasks."setup:broker"]
+description = "Create broker/.venv with the broker and its dev dependencies"
+dir = "{{ config_root }}/broker"
+run = "uv sync"
+
+[tasks."setup:extension"]
+description = "Install the extension's node_modules from the lockfile"
+dir = "{{ config_root }}/extension"
+run = "npm ci"
+
+# --- tests and checks ------------------------------------------------------
+
+[tasks.test]
+description = "Run every test suite"
+depends = ["test:broker", "test:plugin", "test:extension", "test:install"]
+
+[tasks."test:broker"]
+description = "Broker tests (pytest)"
+dir = "{{ config_root }}/broker"
+run = "uv run pytest -q -p no:cacheprovider"
+
+[tasks."test:plugin"]
+description = "Hermes plugin tests (pytest, stdlib plugin)"
+dir = "{{ config_root }}/plugin/vscode-review"
+run = "uv run --no-project --with pytest python -m pytest tests -q -p no:cacheprovider"
+
+[tasks."test:extension"]
+description = "VS Code extension tests (vitest)"
+dir = "{{ config_root }}/extension"
+run = "npm test"
+
+[tasks."test:install"]
+description = "Installer tests (dry runs against a fake HOME; installs nothing)"
+run = "bash scripts/test_install.sh"
+
+[tasks.typecheck]
+description = "Typecheck the extension (tsc --noEmit)"
+dir = "{{ config_root }}/extension"
+run = "npm run typecheck"
+
+[tasks.lint]
+description = "shellcheck the scripts and typecheck the extension"
+depends = ["typecheck"]
+run = "shellcheck scripts/*.sh"
+
+[tasks.check]
+description = "Lint and run every test suite"
+depends = ["lint", "test"]
+
+# --- the extension ---------------------------------------------------------
+
+[tasks."ext:build"]
+description = "Bundle the extension into extension/dist"
+dir = "{{ config_root }}/extension"
+run = "npm run build"
+
+[tasks."test:watch"]
+description = "Re-run the extension tests on every change (vitest watch mode)"
+dir = "{{ config_root }}/extension"
+run = "npx --no-install vitest"
+
+[tasks."ext:package"]
+description = "Build .vsix/hermes-review.vsix"
+depends = ["ext:build"]
+dir = "{{ config_root }}/extension"
+run = "npm run package"
+
+[tasks."ext:install"]
+description = "Rebuild the extension and install it into VS Code (Windows VS Code from WSL works); then reload the window"
+run = "bash scripts/install.sh --extension-only"
+
+# --- the broker ------------------------------------------------------------
+
+[tasks."broker:dev"]
+description = "Run a throwaway broker in the foreground on :47914 with its own data in .dev/"
+dir = "{{ config_root }}/broker"
+run = """
+mkdir -p "$HERMES_REVIEW_DEV_HOME"
+echo "dev broker: http://127.0.0.1:$HERMES_REVIEW_DEV_PORT  (data: $HERMES_REVIEW_DEV_HOME)"
+HERMES_REVIEW_HOME="$HERMES_REVIEW_DEV_HOME" HERMES_REVIEW_PORT="$HERMES_REVIEW_DEV_PORT" \
+  uv run python -m hermes_review_broker serve
+"""
+
+[tasks."broker:restart"]
+description = "Restart the installed broker service, picking up broker code changes"
+run = "systemctl --user restart hermes-review-broker.service && systemctl --user is-active hermes-review-broker.service"
+
+[tasks."broker:status"]
+description = "Is the installed broker up, and does its token work?"
+run = """
+systemctl --user is-active hermes-review-broker.service || true
+token="$(broker/.venv/bin/python -m hermes_review_broker token)"
+code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" http://127.0.0.1:47913/v1/tree || true)"
+echo "GET /v1/tree -> $code (200 means up, and the token is good)"
+"""
+
+[tasks."broker:logs"]
+description = "Follow the installed broker's log"
+run = "journalctl --user -u hermes-review-broker.service -f"
+
+[tasks."broker:token"]
+description = "Print the token the extension connects with"
+run = "broker/.venv/bin/python -m hermes_review_broker token"
+
+# --- install ---------------------------------------------------------------
+
+[tasks."install:dry-run"]
+description = "Show every command the install would run; changes nothing"
+run = "bash scripts/install.sh --dry-run"
+
+[tasks.install]
+description = "Install the broker service, the Hermes plugin and the VS Code extension"
+run = "bash scripts/install.sh"
+
+[tasks.uninstall]
+description = "Remove the broker service, the plugin and the extension (keeps the broker's data)"
+run = "bash scripts/install.sh --uninstall"
+
+# --- housekeeping ----------------------------------------------------------
+
+[tasks.clean]
+description = "Remove build output (extension/dist, .vsix, .dev); keeps venvs and node_modules"
+run = "rm -rf extension/dist .vsix .dev"

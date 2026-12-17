@@ -1,0 +1,49 @@
+manifest_version: 1
+name: vscode-review
+version: "0.1.0"
+description: >
+  Review Hermes's working-tree changes as diffs in VS Code. The plugin
+  snapshots the tree at the end of every turn, registers the session with the
+  local review broker, and carries the comments you write back into the
+  session that wrote the code.
+provides_tools:
+  - review_request
+  - review_reply
+  - review_threads
+provides_hooks:
+  - on_session_start
+  - pre_llm_call
+  - post_llm_call
+provides_middleware:
+  # The mid-turn carrier wraps the tool's execution so the review it appends
+  # is the tool's own result, and watches the outgoing request so a review is
+  # only called delivered once the model has actually been given it.
+  - tool_execution
+  - llm_request
+config_schema:
+  code_path:
+    type: string
+    default: ""
+    label: Path to the VS Code CLI
+    description: >
+      The `code` launcher used to open the repository when a review is
+      requested. Empty finds it: on WSL the Windows VS Code install under
+      /mnt/c (per-user, then machine-wide), so the diff opens in the editor
+      you are actually sitting in front of; otherwise `code` on PATH.
+  broker_url:
+    type: string
+    default: "http://127.0.0.1:47913"
+    label: Review broker URL
+    description: >
+      Where the review broker listens. It binds loopback only; change this
+      only if you moved its port with HERMES_REVIEW_PORT.
+  ref_retention_days:
+    type: number
+    default: 30
+    label: Snapshot ref retention (days)
+    description: >
+      How long after a session's last snapshot its hidden
+      `refs/hermes-review/...` refs are kept in your repository. Each one
+      holds a turn's whole tree against `git gc`, and a session's refs go
+      together, so a session you are still working in keeps all of its
+      history. Set to 0 to keep them for ever and clean up by hand.

@@ -1,0 +1,15 @@
+# What ships is the bundle and the manifest, and nothing that made them.
+#
+# Everything is excluded and the few files the extension needs at run time
+# are named back in, so a new source file, a stray .vsix or an installed
+# node_modules cannot quietly end up inside the package.
+**
+
+!dist/extension.js
+!dist/extension.js.map
+# The activity bar icon the manifest names, which is loaded from disk.
+!media/**
+!package.json
+!README.md
+!LICENSE
+!CHANGELOG.md

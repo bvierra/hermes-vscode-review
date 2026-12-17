@@ -1,0 +1,258 @@
+{
+  "name": "hermes-review",
+  "displayName": "Hermes Reviews",
+  "description": "Review Hermes's working-tree snapshots as diffs, and comment on them.",
+  "version": "0.0.6",
+  "private": true,
+  "publisher": "hermes",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "hermesReviews",
+          "title": "Hermes Reviews",
+          "icon": "media/hermes.svg"
+        }
+      ]
+    },
+    "views": {
+      "hermesReviews": [
+        {
+          "id": "hermesReviews.sessions",
+          "name": "Sessions"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "hermesReview.connect",
+        "title": "Hermes Review: Connect"
+      },
+      {
+        "command": "hermesReview.refresh",
+        "title": "Hermes Review: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "hermesReview.closeRow",
+        "title": "Close"
+      },
+      {
+        "command": "hermesReview.renameRow",
+        "title": "Rename…"
+      },
+      {
+        "command": "hermesReview.submitReview",
+        "title": "Hermes Review: Submit Review"
+      },
+      {
+        "command": "hermesReview.sendNow",
+        "title": "Hermes Review: Send Comment Now"
+      },
+      {
+        "command": "hermesReview.deleteComment",
+        "title": "Hermes Review: Delete Comment"
+      },
+      {
+        "command": "hermesReview.openLiveFile",
+        "title": "Hermes Review: Open Live File"
+      },
+      {
+        "command": "hermesReview.retryComment",
+        "title": "Hermes Review: Retry Delivery"
+      },
+      {
+        "command": "hermesReview.discardUnsent",
+        "title": "Hermes Review: Discard"
+      },
+      {
+        "command": "hermesReview.replyComment",
+        "title": "Comment"
+      },
+      {
+        "command": "hermesReview.resolveThread",
+        "title": "Hermes Review: Resolve Thread"
+      },
+      {
+        "command": "hermesReview.reopenThread",
+        "title": "Hermes Review: Reopen Thread"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "hermesReview.closeRow",
+          "when": "false"
+        },
+        {
+          "command": "hermesReview.renameRow",
+          "when": "false"
+        },
+        {
+          "command": "hermesReview.replyComment",
+          "when": "false"
+        },
+        {
+          "command": "hermesReview.sendNow",
+          "when": "false"
+        },
+        {
+          "command": "hermesReview.deleteComment",
+          "when": "false"
+        },
+        {
+          "command": "hermesReview.retryComment",
+          "when": "false"
+        },
+        {
+          "command": "hermesReview.resolveThread",
+          "when": "false"
+        },
+        {
+          "command": "hermesReview.reopenThread",
+          "when": "false"
+        },
+        {
+          "command": "hermesReview.discardUnsent",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "hermesReview.refresh",
+          "when": "view == hermesReviews.sessions",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "hermesReview.submitReview",
+          "when": "view == hermesReviews.sessions && viewItem == session",
+          "group": "inline"
+        },
+        {
+          "command": "hermesReview.openLiveFile",
+          "when": "view == hermesReviews.sessions && viewItem == file",
+          "group": "navigation"
+        },
+        {
+          "command": "hermesReview.closeRow",
+          "when": "view == hermesReviews.sessions && viewItem =~ /^(repo|session)$/",
+          "group": "1_manage@1"
+        },
+        {
+          "command": "hermesReview.renameRow",
+          "when": "view == hermesReviews.sessions && viewItem =~ /^(repo|session)$/",
+          "group": "1_manage@2"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "hermesReview.submitReview",
+          "when": "resourceScheme == hermes-snap",
+          "group": "navigation"
+        },
+        {
+          "command": "hermesReview.openLiveFile",
+          "when": "resourceScheme == hermes-snap",
+          "group": "navigation"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "hermesReview.replyComment",
+          "when": "commentController == hermesReview",
+          "group": "inline@1"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "hermesReview.submitReview",
+          "when": "commentController == hermesReview",
+          "group": "inline@0"
+        },
+        {
+          "command": "hermesReview.resolveThread",
+          "when": "commentController == hermesReview && commentThread != resolved",
+          "group": "inline@1"
+        },
+        {
+          "command": "hermesReview.reopenThread",
+          "when": "commentController == hermesReview && commentThread == resolved",
+          "group": "inline@1"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "hermesReview.sendNow",
+          "when": "commentController == hermesReview && comment == draft",
+          "group": "inline@1"
+        },
+        {
+          "command": "hermesReview.deleteComment",
+          "when": "commentController == hermesReview && comment == draft",
+          "group": "inline@2"
+        },
+        {
+          "command": "hermesReview.retryComment",
+          "when": "commentController == hermesReview && comment == undelivered",
+          "group": "inline@3"
+        },
+        {
+          "command": "hermesReview.discardUnsent",
+          "when": "commentController == hermesReview && comment == unsent",
+          "group": "inline@4"
+        }
+      ]
+    },
+    "resourceLabelFormatters": [
+      {
+        "scheme": "hermes-snap",
+        "formatting": {
+          "label": "${query.label}",
+          "separator": "/",
+          "workspaceSuffix": "Hermes snapshot"
+        }
+      }
+    ],
+    "configuration": {
+      "title": "Hermes Reviews",
+      "properties": {
+        "hermesReview.brokerUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:47913",
+          "description": "Base URL of the Hermes review broker."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "package": "mkdir -p ../.vsix && vsce package --no-dependencies --allow-missing-repository -o ../.vsix/hermes-review.vsix",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "~1.95.0",
+    "@types/ws": "^8.5.13",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.0"
+  }
+}

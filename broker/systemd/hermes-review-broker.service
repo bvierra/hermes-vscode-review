@@ -1,0 +1,15 @@
+[Unit]
+Description=Hermes review broker (VS Code diff review)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=@EXECSTART@
+Restart=on-failure
+# Longer than the port-reuse window a just-released 127.0.0.1 port sits in
+# under WSL's Consomme networking: restarting sooner only fails to bind.
+RestartSec=90
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
