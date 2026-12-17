@@ -571,6 +571,147 @@ def test_tool_call_restarts_a_stopped_broker_and_retries_once(home, brokers, mon
     tools_module.reset_state()
 
 
+def current_fake(fake_broker, home, monkeypatch, reply_handler):
+    """A fake broker that is up and current, with the tools pointed at it."""
+    fake_broker.on(
+        "GET",
+        r"/v1/health",
+        lambda rec: {
+            "service": "hermes-review-broker",
+            "version": supervisor.vendored_version(),
+            "pid": 1,
+        },
+    )
+    fake_broker.on("POST", r"/v1/threads/[^/]+/replies", reply_handler)
+    home.mkdir()
+    (home / "token").write_text(TOKEN + "\n")
+    tools_module.reset_state()
+    monkeypatch.setattr(tools_module, "_CTX", SettingsCtx({"broker_url": fake_broker.base_url}))
+    calls: list[Any] = []
+    real = supervisor.ensure_broker
+
+    def counting(timeout=supervisor.DEFAULT_TIMEOUT, **kwargs):
+        reason = real(timeout, **kwargs)
+        calls.append(reason)
+        return reason
+
+    monkeypatch.setattr(supervisor, "ensure_broker", counting)
+    return calls
+
+
+@pytest.mark.real_supervisor
+def test_a_5xx_from_a_running_broker_is_not_retried(home, fake_broker, monkeypatch, no_spawn):
+    """The broker may have stored the reply before failing: sending it again duplicates it."""
+    current_fake(fake_broker, home, monkeypatch, lambda rec: (503, {"error": "busy"}))
+
+    answer = json.loads(tools_module.review_reply({"thread_id": "t-1", "body": "hi"}))
+
+    assert answer["success"] is False
+    assert len(fake_broker.taken("POST", r"/v1/threads/t-1/replies")) == 1
+    assert no_spawn == []
+    tools_module.reset_state()
+
+
+@pytest.mark.real_supervisor
+def test_a_read_timeout_is_not_retried(home, fake_broker, monkeypatch, no_spawn):
+    """A request that timed out was sent; the broker may still be committing it."""
+    release = threading.Event()
+
+    def slow(rec):
+        release.wait(5)
+        return {"id": "c-1"}
+
+    current_fake(fake_broker, home, monkeypatch, slow)
+
+    class QuickClient(tools_module.BrokerClient):
+        def __init__(self, base_url, token, **kwargs):
+            super().__init__(base_url, token, timeout=0.5, **kwargs)
+
+    monkeypatch.setattr(tools_module, "BrokerClient", QuickClient)
+    try:
+        answer = json.loads(tools_module.review_reply({"thread_id": "t-1", "body": "hi"}))
+    finally:
+        release.set()
+
+    assert answer["success"] is False
+    assert len(fake_broker.taken("POST", r"/v1/threads/t-1/replies")) == 1
+    assert no_spawn == []
+    tools_module.reset_state()
+
+
+@pytest.mark.real_supervisor
+def test_a_5xx_is_not_retried_even_when_a_broker_comes_back(
+    home, fake_broker, monkeypatch, no_spawn
+):
+    """The broker that answered 5xx had the request, whatever happens to it next."""
+    current_fake(fake_broker, home, monkeypatch, lambda rec: (500, {"error": "boom"}))
+    asked: list[Any] = []
+
+    def brought_back(timeout=0, revived=None, **kwargs):
+        asked.append(timeout)
+        if revived is not None:
+            revived.append(True)
+        return None
+
+    monkeypatch.setattr(supervisor, "ensure_broker", brought_back)
+
+    answer = json.loads(tools_module.review_reply({"thread_id": "t-1", "body": "hi"}))
+
+    assert answer["success"] is False
+    assert len(fake_broker.taken("POST", r"/v1/threads/t-1/replies")) == 1
+    assert asked == []
+    tools_module.reset_state()
+
+
+@pytest.mark.real_supervisor
+def test_a_dropped_connection_to_a_running_broker_is_not_retried(
+    home, fake_broker, monkeypatch, no_spawn
+):
+    """A reset while a broker answers all along may come after it acted on the request."""
+    ensured = current_fake(fake_broker, home, monkeypatch, lambda rec: {"id": "c-1"})
+    sent: list[str] = []
+
+    def dropped(self, thread_id, body, resolve=False):
+        sent.append(thread_id)
+        raise tools_module.BrokerDown("POST /v1/threads/t-1/replies: connection reset")
+
+    monkeypatch.setattr(tools_module.BrokerClient, "reply", dropped)
+
+    answer = json.loads(tools_module.review_reply({"thread_id": "t-1", "body": "hi"}))
+
+    assert answer["success"] is False
+    assert ensured == [None], "the supervisor was not asked"
+    assert sent == ["t-1"]
+    assert no_spawn == []
+    tools_module.reset_state()
+
+
+@pytest.mark.real_supervisor
+def test_revived_is_reported_only_when_a_broker_was_brought_back(home, fake_old, brokers):
+    url = f"http://127.0.0.1:{free_port()}"
+    revived: list[bool] = []
+    assert supervisor.ensure_broker(20.0, url=url, home=home, revived=revived) is None
+    assert revived == [True]
+
+    revived = []
+    assert supervisor.ensure_broker(5.0, url=url, home=home, revived=revived) is None
+    assert revived == [False]
+
+    # An older broker was answering: replaced, but it was never down.
+    (home / "token").write_text(TOKEN + "\n")
+    old = fake_old("0.1.0")
+    supervisor.reset()  # the start above set off the rate limit
+    revived = []
+    assert supervisor.ensure_broker(20.0, url=old.url, home=home, revived=revived) is None
+    assert revived == [False]
+
+    # Nothing answers and nothing can be started.
+    revived = []
+    dead = f"http://127.0.0.1:{free_port()}"
+    assert supervisor.ensure_broker(2.0, url=dead, manage=False, home=home, revived=revived)
+    assert revived == [False]
+
+
 def test_a_tool_call_without_a_token_asks_for_the_broker(
     home, monkeypatch, no_broker_supervision
 ):

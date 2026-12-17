@@ -32,7 +32,7 @@ from . import procutil
 from . import snapshot as snapshot_module
 from . import supervisor
 from .background import SessionWorker
-from .client import BrokerClient, BrokerError, BrokerUnavailable, load_token
+from .client import BrokerClient, BrokerDown, BrokerError, BrokerUnavailable, load_token
 from .delivery import (
     CarriedDeliveries,
     DeliveryLoop,
@@ -420,10 +420,17 @@ def manage_broker() -> bool:
     return True if raw is None else bool(raw)
 
 
-def ensure_broker(timeout: float = supervisor.DEFAULT_TIMEOUT) -> str | None:
-    """Make sure the broker is up; None when it is, else why not. Never raises."""
+def ensure_broker(
+    timeout: float = supervisor.DEFAULT_TIMEOUT, revived: list[bool] | None = None
+) -> str | None:
+    """Make sure the broker is up; None when it is, else why not. Never raises.
+
+    ``revived`` is the supervisor's: see ``supervisor.ensure_broker``.
+    """
     try:
-        return supervisor.ensure_broker(timeout, url=broker_url(), manage=manage_broker())
+        return supervisor.ensure_broker(
+            timeout, url=broker_url(), manage=manage_broker(), revived=revived
+        )
     except Exception as exc:
         log.exception("vscode-review could not check on the review broker")
         return f"the review broker could not be checked: {exc}"
@@ -486,12 +493,21 @@ def _client(wait: bool = False) -> BrokerClient | None:
 
 
 def _with_restart(call: Any) -> str:
-    """Run a tool's body; if the broker is down, start it and try once more."""
+    """Run a tool's body; if the broker is down, start it and try once more.
+
+    It runs again only when both say the broker was down: the connection
+    itself failed, and the supervisor found nothing answering and brought a
+    broker back. A 5xx or a timeout came from a broker that had the request
+    and may have stored it, and so did any failure while a broker was
+    answering all along; a second run would post it twice, so those reach
+    the caller as they are.
+    """
     global _TOKEN
     try:
         return call()
-    except BrokerUnavailable:
-        if ensure_broker() is not None:
+    except BrokerDown:
+        revived: list[bool] = []
+        if ensure_broker(revived=revived) is not None or revived != [True]:
             raise
         # A broker started from nothing has a new token to read.
         _TOKEN = None

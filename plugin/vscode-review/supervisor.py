@@ -323,31 +323,47 @@ def ensure_broker(
     url: str = DEFAULT_URL,
     manage: bool = True,
     home: str | os.PathLike[str] | None = None,
+    revived: list[bool] | None = None,
 ) -> str | None:
     """Make sure a current broker answers at ``url``.
 
     Returns None when one does, else a one-line reason. Never raises, and
     never takes much longer than ``timeout``.
+
+    ``revived``, when given, gets one entry: True only when nothing answered
+    at ``url`` at first and a current broker answers now. A caller whose
+    request failed may send it again only then; when a broker was answering
+    all along, it may have acted on the request already.
     """
     deadline = time.monotonic() + max(0.0, timeout)
     url = url.rstrip("/")
     base = Path(home).expanduser() if home is not None else review_home()
+    first: list[Health] = []
+    reason: str | None
     if not _GUARD.acquire(timeout=max(0.0, timeout)):
         # Another thread here is already on it: its result is ours too.
-        return None if is_current(probe(url)) else "the review broker is still starting"
-    try:
-        return _ensure(url, base, manage, deadline)
-    except Exception as exc:  # a supervisor must never be why a turn fails
-        log.exception("vscode-review could not supervise the review broker")
-        return f"the review broker could not be started: {exc}"
-    finally:
-        _GUARD.release()
+        reason = None if is_current(probe(url)) else "the review broker is still starting"
+    else:
+        try:
+            reason = _ensure(url, base, manage, deadline, first)
+        except Exception as exc:  # a supervisor must never be why a turn fails
+            log.exception("vscode-review could not supervise the review broker")
+            reason = f"the review broker could not be started: {exc}"
+        finally:
+            _GUARD.release()
+    if revived is not None:
+        revived.append(reason is None and bool(first) and first[0].kind == "down")
+    return reason
 
 
-def _ensure(url: str, home: Path, manage: bool, deadline: float) -> str | None:
+def _ensure(
+    url: str, home: Path, manage: bool, deadline: float, first: list[Health] | None = None
+) -> str | None:
     global _AIOHTTP_REPORTED
     _reap()
     health = probe(url)
+    if first is not None:
+        first.append(health)
     if is_current(health):
         return None
 

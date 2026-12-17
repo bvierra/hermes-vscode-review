@@ -39,6 +39,24 @@ class BrokerUnavailable(Exception):
     """The broker could not be reached, or failed on its own side."""
 
 
+class BrokerDown(BrokerUnavailable):
+    """The connection itself failed (refused, reset or aborted), with no answer.
+
+    That is what a stopped broker looks like: refused on most hosts, while
+    some (WSL's mirrored networking among them) accept the connection on the
+    broker's behalf and then reset it. A 5xx or a timeout is never this: the
+    broker had the request then, and may already have acted on it.
+    """
+
+
+_CONNECTION_FAILED = (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError)
+
+
+def _refused(exc: BaseException) -> bool:
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    return isinstance(reason, _CONNECTION_FAILED)
+
+
 class BrokerError(Exception):
     """The broker refused the request (4xx)."""
 
@@ -170,7 +188,8 @@ class BrokerClient:
         except urllib.error.HTTPError as exc:  # a subclass of URLError: catch it first
             raise _from_http_error(exc) from exc
         except urllib.error.URLError as exc:
-            raise BrokerUnavailable(f"{method} {path}: {exc.reason}") from exc
+            kind = BrokerDown if _refused(exc) else BrokerUnavailable
+            raise kind(f"{method} {path}: {exc.reason}") from exc
         except http.client.HTTPException as exc:
             # urllib does not wrap what `getresponse()` and `read()` raise, and
             # a half-sent reply (IncompleteRead, BadStatusLine) is not an
@@ -178,7 +197,8 @@ class BrokerClient:
             raise BrokerUnavailable(f"{method} {path}: {type(exc).__name__}: {exc}") from exc
         except (TimeoutError, OSError) as exc:
             # socket.timeout is TimeoutError, and ConnectionError is an OSError.
-            raise BrokerUnavailable(f"{method} {path}: {exc}") from exc
+            kind = BrokerDown if _refused(exc) else BrokerUnavailable
+            raise kind(f"{method} {path}: {exc}") from exc
         except Exception as exc:
             # Nothing else escapes: a review broker must never be the reason a
             # Hermes turn raises.

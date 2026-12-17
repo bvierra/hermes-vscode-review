@@ -31,12 +31,22 @@ def test_client_raises_broker_unavailable_on_refused(dead_port):
         client.register_session({"session_id": "s1"})
 
 
+def test_a_refused_connection_says_the_broker_is_down(dead_port):
+    """Refused means nothing was sent, so the caller may safely send it again."""
+    client = BrokerClient(f"http://127.0.0.1:{dead_port}", TOKEN, timeout=2)
+
+    with pytest.raises(client_module.BrokerDown):
+        client.reply("t-1", "hi")
+
+
 def test_client_raises_on_500(fake_broker):
     fake_broker.on("POST", r"/v1/sessions", lambda rec: (500, {"error": "boom"}))
     client = make_client(fake_broker)
 
-    with pytest.raises(BrokerUnavailable):
+    with pytest.raises(BrokerUnavailable) as raised:
         client.register_session({"session_id": "s1"})
+    # The broker got the request: it is not down, and may have acted on it.
+    assert not isinstance(raised.value, client_module.BrokerDown)
 
 
 def test_client_raises_broker_error_with_status_on_404(fake_broker):
