@@ -37,6 +37,15 @@ config_schema:
     description: >
       Where the review broker listens. It binds loopback only; change this
       only if you moved its port with HERMES_REVIEW_PORT.
+  manage_broker:
+    type: boolean
+    default: true
+    label: Start the review broker automatically
+    description: >
+      When on, the plugin starts the review broker if it is not running, and
+      replaces it with the version this plugin ships when that one is newer.
+      It only does so for a broker URL on this machine (127.0.0.1 or
+      localhost). Turn it off if you run the broker yourself.
   ref_retention_days:
     type: number
     default: 30

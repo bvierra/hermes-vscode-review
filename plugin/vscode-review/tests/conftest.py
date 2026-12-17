@@ -27,7 +27,7 @@ import pytest
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 PACKAGE = "vscode_review"
-SUBMODULES = ("background", "client", "delivery", "session", "snapshot", "tools")
+SUBMODULES = ("background", "client", "delivery", "session", "snapshot", "supervisor", "tools")
 
 
 def _load_plugin_package() -> None:
@@ -52,6 +52,31 @@ def _load_plugin_package() -> None:
 
 
 _load_plugin_package()
+
+
+@pytest.fixture(autouse=True)
+def no_broker_supervision(request, monkeypatch):
+    """No test starts a real broker unless it says so.
+
+    The plugin starts the broker on load and whenever it finds none, which
+    in a test would mean probing (and spawning on) whatever URL the test
+    configured. Tests marked ``real_supervisor`` get the real thing; every
+    other test gets a stand-in that records the call and starts nothing.
+    """
+    supervisor = sys.modules["supervisor"]
+    supervisor.reset()
+    if request.node.get_closest_marker("real_supervisor") is not None:
+        yield None
+        supervisor.reset()
+        return
+    calls: list[dict[str, Any]] = []
+
+    def stand_in(timeout: float = 0.0, **kwargs: Any) -> str:
+        calls.append(dict(kwargs, timeout=timeout))
+        return "broker supervision is off in this test"
+
+    monkeypatch.setattr(supervisor, "ensure_broker", stand_in)
+    yield calls
 
 
 @pytest.fixture(autouse=True)

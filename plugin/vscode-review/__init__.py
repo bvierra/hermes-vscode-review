@@ -45,3 +45,7 @@ def register(ctx: Any) -> None:
         )
 
     log.debug("vscode-review registered %d tools", len(tools.TOOLS))
+
+    # Started, not awaited: a broker that is slow to come up (or cannot) must
+    # never hold up Hermes's own start.
+    tools.start_broker_in_background()

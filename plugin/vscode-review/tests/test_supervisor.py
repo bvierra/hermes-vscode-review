@@ -1,0 +1,588 @@
+"""The plugin starts, replaces and watches the review broker.
+
+Tests that start a real broker use a free port (never the default one) and a
+temporary review home, and every broker one of them started is killed when
+it ends, by pid.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import supervisor
+import tools as tools_module
+import vscode_review
+
+LIVE_PORT = 47913
+TOKEN = "s3cret"
+
+
+# -- helpers -----------------------------------------------------------------
+
+
+def free_port() -> int:
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    assert port != LIVE_PORT
+    return port
+
+
+def kill_pid(pid: int) -> None:
+    """Stop one broker by pid and wait for it to be gone."""
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+        try:
+            # Our own child: reap it, or it lingers as a zombie that kill(0) finds.
+            os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
+    os.kill(pid, signal.SIGKILL)
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch) -> Path:
+    path = tmp_path / "review-home"
+    monkeypatch.setenv("HERMES_REVIEW_HOME", str(path))
+    return path
+
+
+@pytest.fixture
+def brokers():
+    """Pids of brokers a test started some other way; all killed at the end."""
+    pids: list[int] = []
+    yield pids
+    for process in supervisor.spawned():
+        if isinstance(process, subprocess.Popen):
+            kill_pid(process.pid)
+            process.wait(timeout=10)
+    supervisor._SPAWNED.clear()
+    for pid in pids:
+        kill_pid(pid)
+
+
+@pytest.fixture
+def no_spawn(monkeypatch):
+    """Record any spawn instead of doing it."""
+    calls: list[tuple[Any, ...]] = []
+
+    def fake(home, port):
+        calls.append((home, port))
+        raise AssertionError("the supervisor tried to spawn a broker")
+
+    monkeypatch.setattr(supervisor, "spawn", fake)
+    return calls
+
+
+class FakeOldBroker:
+    """A tiny stdlib server on a free port, answering health as told."""
+
+    def __init__(self, version: str | None, status: int = 200, honour_stop: bool = True):
+        self.version = version
+        self.status = status
+        self.honour_stop = honour_stop
+        self.requests: list[tuple[str, str, str]] = []
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+            def _answer(self, status: int, payload: Any) -> None:
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):  # noqa: N802
+                owner.requests.append(("GET", self.path, self.headers.get("Authorization", "")))
+                if self.path == "/v1/health" and owner.status == 200:
+                    self._answer(
+                        200,
+                        {"service": "hermes-review-broker", "version": owner.version, "pid": 1},
+                    )
+                else:
+                    self._answer(owner.status if owner.status != 200 else 404, {"error": "no"})
+
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                auth = self.headers.get("Authorization", "")
+                owner.requests.append(("POST", self.path, auth))
+                if (
+                    owner.honour_stop
+                    and owner.status == 200
+                    and self.path == "/v1/shutdown"
+                    and auth == f"Bearer {TOKEN}"
+                ):
+                    self._answer(202, {"stopping": True})
+                    threading.Thread(target=owner.close, daemon=True).start()
+                else:
+                    self._answer(401 if owner.status == 200 else owner.status, {"error": "no"})
+
+        self.port = free_port()
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.server = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.closed = False
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            self.server.shutdown()
+            self.server.server_close()
+
+    def posts(self) -> list[str]:
+        return [path for method, path, _ in self.requests if method == "POST"]
+
+
+@pytest.fixture
+def fake_old():
+    made: list[FakeOldBroker] = []
+
+    def _make(*args, **kwargs) -> FakeOldBroker:
+        server = FakeOldBroker(*args, **kwargs)
+        made.append(server)
+        return server
+
+    yield _make
+    for server in made:
+        server.close()
+
+
+def health(url: str) -> dict[str, Any]:
+    import urllib.request
+
+    with urllib.request.urlopen(url + "/v1/health", timeout=5) as reply:
+        return json.loads(reply.read())
+
+
+# -- spawning a real broker --------------------------------------------------
+
+
+@pytest.mark.real_supervisor
+def test_spawns_a_broker_when_none_is_running(home, brokers):
+    url = f"http://127.0.0.1:{free_port()}"
+
+    assert supervisor.ensure_broker(20.0, url=url, home=home) is None
+
+    answer = health(url)
+    assert answer["service"] == "hermes-review-broker"
+    assert answer["version"] == supervisor.vendored_version()
+    assert (home / "token").read_text().strip()
+    [process] = supervisor.spawned()
+    assert answer["pid"] == process.pid
+    assert process.args == [sys.executable, "-m", "hermes_review_broker", "serve"]
+    if os.name != "nt":
+        # Its own session, so a Ctrl-C or the end of this process leaves it alone.
+        assert os.getsid(process.pid) == process.pid
+        assert os.getsid(process.pid) != os.getsid(0)
+    assert (home / "broker.log").exists()
+    assert not (home / "spawn.lock").exists()
+
+
+@pytest.mark.real_supervisor
+def test_reuses_a_running_broker_of_the_same_version(home, fake_old, no_spawn):
+    old = fake_old(supervisor.vendored_version())
+
+    assert supervisor.ensure_broker(5.0, url=old.url, home=home) is None
+    assert old.posts() == []
+    assert no_spawn == []
+
+
+@pytest.mark.real_supervisor
+def test_replaces_an_older_broker(home, fake_old, brokers):
+    home.mkdir()
+    (home / "token").write_text(TOKEN + "\n")
+    old = fake_old("0.1.0")
+
+    assert supervisor.ensure_broker(20.0, url=old.url, home=home) is None
+
+    assert ("POST", "/v1/shutdown", f"Bearer {TOKEN}") in old.requests
+    answer = health(old.url)
+    assert answer["version"] == supervisor.vendored_version()
+    [process] = supervisor.spawned()
+    assert answer["pid"] == process.pid
+
+
+@pytest.mark.real_supervisor
+def test_never_replaces_a_newer_broker(home, fake_old, no_spawn):
+    home.mkdir()
+    (home / "token").write_text(TOKEN + "\n")
+    newer = fake_old("9.0.0")
+
+    assert supervisor.ensure_broker(5.0, url=newer.url, home=home) is None
+    assert newer.posts() == []
+    assert no_spawn == []
+
+
+@pytest.mark.real_supervisor
+@pytest.mark.parametrize("status", [404, 401])
+def test_old_broker_without_health_is_left_alone(home, fake_old, no_spawn, caplog, status):
+    """A broker from before the health route: 404, or 401 from its token check."""
+    home.mkdir()
+    (home / "token").write_text(TOKEN + "\n")
+    old = fake_old(None, status=status)
+    caplog.set_level(logging.INFO, logger="vscode_review")
+
+    first = supervisor.ensure_broker(5.0, url=old.url, home=home)
+    second = supervisor.ensure_broker(5.0, url=old.url, home=home)
+
+    assert first is not None and "cannot be stopped" in first
+    assert second == first
+    assert old.posts() == []
+    assert no_spawn == []
+    warnings = [r for r in caplog.records if "cannot be stopped" in r.getMessage()]
+    assert len(warnings) == 1, "a second attempt was made inside 30 s"
+
+    # Once the 30 s are up, it is looked at again (and still left alone).
+    supervisor._LAST_ATTEMPT -= supervisor.RETRY_EVERY + 1
+    assert supervisor.ensure_broker(5.0, url=old.url, home=home) == first
+    assert len([r for r in caplog.records if "cannot be stopped" in r.getMessage()]) == 2
+    assert no_spawn == []
+
+
+RACER = """
+import importlib.util, json, sys, time
+spec = importlib.util.spec_from_file_location("supervisor_copy", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+start_at = float(sys.argv[4])
+while time.time() < start_at:
+    time.sleep(0.001)
+reason = module.ensure_broker(30.0, url=sys.argv[2], home=sys.argv[3])
+print(json.dumps({"reason": reason, "spawned": [p.pid for p in module.spawned()]}))
+"""
+
+
+@pytest.mark.real_supervisor
+def test_two_processes_racing_start_one_broker(home, brokers, tmp_path):
+    url = f"http://127.0.0.1:{free_port()}"
+    script = tmp_path / "racer.py"
+    script.write_text(RACER)
+    start_at = time.time() + 2.0
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+    racers = [
+        subprocess.Popen(
+            [sys.executable, str(script), supervisor.__file__, url, str(home), str(start_at)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        for _ in range(2)
+    ]
+    results = []
+    for racer in racers:
+        out, err = racer.communicate(timeout=60)
+        assert racer.returncode == 0, err.decode()
+        results.append(json.loads(out.decode().strip().splitlines()[-1]))
+    started = [pid for result in results for pid in result["spawned"]]
+    brokers.extend(started)
+
+    assert [result["reason"] for result in results] == [None, None]
+    assert len(started) == 1, f"both processes started a broker: {results}"
+    assert health(url)["pid"] == started[0]
+
+
+@pytest.mark.real_supervisor
+def test_stale_spawn_lock_is_taken_over(home, brokers):
+    url = f"http://127.0.0.1:{free_port()}"
+    home.mkdir()
+    lock = home / "spawn.lock"
+    lock.write_text(f"999999 {time.time() - 120:.3f}\n")
+    old = time.time() - (supervisor.STALE_LOCK_SECONDS + 30)
+    os.utime(lock, (old, old))
+
+    assert supervisor.ensure_broker(20.0, url=url, home=home) is None
+    assert len(supervisor.spawned()) == 1
+    assert not lock.exists()
+
+
+@pytest.mark.real_supervisor
+def test_a_fresh_spawn_lock_is_respected(home, no_spawn):
+    """Someone else is starting it right now: wait for theirs, start none."""
+    url = f"http://127.0.0.1:{free_port()}"
+    home.mkdir()
+    (home / "spawn.lock").write_text(f"999999 {time.time():.3f}\n")
+
+    reason = supervisor.ensure_broker(1.0, url=url, home=home)
+
+    assert reason is not None and "did not come up" in reason
+    assert no_spawn == []
+    assert (home / "spawn.lock").exists()
+
+
+# -- when not to spawn -------------------------------------------------------
+
+
+@pytest.mark.real_supervisor
+def test_does_not_spawn_for_a_non_loopback_broker_url(home, no_spawn, monkeypatch):
+    monkeypatch.setattr(supervisor, "probe", lambda url, timeout=0: supervisor.Health("down"))
+
+    reason = supervisor.ensure_broker(2.0, url="http://192.0.2.10:47913", home=home)
+
+    assert reason is not None and "not on this machine" in reason
+    assert no_spawn == []
+    assert not home.exists()
+
+
+@pytest.mark.real_supervisor
+def test_manage_broker_false_never_spawns(home, no_spawn, monkeypatch):
+    monkeypatch.setattr(supervisor, "probe", lambda url, timeout=0: supervisor.Health("down"))
+    url = f"http://127.0.0.1:{free_port()}"
+
+    reason = supervisor.ensure_broker(2.0, url=url, manage=False, home=home)
+
+    assert reason is not None and "manage_broker is off" in reason
+    assert no_spawn == []
+
+    # The setting, as the plugin reads it, reaches the supervisor.
+    for value in (False, "false", "no", "0", "off"):
+        monkeypatch.setattr(
+            tools_module, "_CTX", SettingsCtx({"broker_url": url, "manage_broker": value})
+        )
+        assert tools_module.manage_broker() is False
+        reason = tools_module.ensure_broker(2.0)
+        assert reason is not None and "manage_broker is off" in reason
+    monkeypatch.setattr(tools_module, "_CTX", SettingsCtx({"broker_url": url}))
+    assert tools_module.manage_broker() is True
+    assert no_spawn == []
+
+
+@pytest.mark.real_supervisor
+def test_missing_aiohttp_is_reported_once(home, no_spawn, monkeypatch, caplog):
+    monkeypatch.setattr(supervisor, "probe", lambda url, timeout=0: supervisor.Health("down"))
+    real_find_spec = supervisor.importlib.util.find_spec
+
+    def find_spec(name, *args, **kwargs):
+        if name == "aiohttp":
+            return None
+        return real_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(supervisor.importlib.util, "find_spec", find_spec)
+    caplog.set_level(logging.INFO, logger="vscode_review")
+    url = f"http://127.0.0.1:{free_port()}"
+
+    first = supervisor.ensure_broker(2.0, url=url, home=home)
+    second = supervisor.ensure_broker(2.0, url=url, home=home)
+
+    assert first == second == supervisor.NO_AIOHTTP
+    assert no_spawn == []
+    reported = [r for r in caplog.records if supervisor.NO_AIOHTTP in r.getMessage()]
+    assert len(reported) == 1
+
+
+# -- how it spawns -----------------------------------------------------------
+
+
+class RecordingPopen:
+    made: list[RecordingPopen] = []
+
+    def __init__(self, args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+        self.pid = 4242
+        self.returncode = None
+        RecordingPopen.made.append(self)
+
+    def poll(self):
+        return None
+
+
+@pytest.fixture
+def recording_popen(monkeypatch):
+    RecordingPopen.made = []
+    monkeypatch.setattr(supervisor.subprocess, "Popen", RecordingPopen)
+    yield RecordingPopen.made
+    supervisor._SPAWNED[:] = [p for p in supervisor._SPAWNED if not isinstance(p, RecordingPopen)]
+
+
+@pytest.mark.real_supervisor
+def test_windows_spawn_uses_detached_creation_flags(home, recording_popen, monkeypatch):
+    home.mkdir()
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "name", "nt")
+        supervisor.spawn(home, 50123)
+
+    [made] = recording_popen
+    assert made.args == [sys.executable, "-m", "hermes_review_broker", "serve"]
+    assert made.kwargs["creationflags"] == 0x00000008 | 0x00000200
+    assert made.kwargs["close_fds"] is True
+    assert "start_new_session" not in made.kwargs
+    assert not made.kwargs.get("shell")
+    assert made.kwargs["stdin"] is subprocess.DEVNULL
+    assert made.kwargs["cwd"] == str(home)
+    assert made.kwargs["env"]["HERMES_REVIEW_PORT"] == "50123"
+
+
+@pytest.mark.real_supervisor
+def test_posix_spawn_starts_a_new_session(home, recording_popen, monkeypatch):
+    home.mkdir()
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "name", "posix")
+        supervisor.spawn(home, 50124)
+
+    [made] = recording_popen
+    assert made.kwargs["start_new_session"] is True
+    assert "creationflags" not in made.kwargs
+    assert not made.kwargs.get("shell")
+    env = made.kwargs["env"]
+    assert env["HERMES_REVIEW_HOME"] == str(home)
+    paths = env["PYTHONPATH"].split(os.pathsep)
+    assert paths[0] == str(Path(supervisor.__file__).resolve().parent)
+
+
+@pytest.mark.real_supervisor
+def test_broker_log_rotates_past_one_mib(home):
+    home.mkdir()
+    (home / "broker.log").write_bytes(b"x" * (supervisor.LOG_LIMIT + 1))
+
+    supervisor.rotate_log(home)
+
+    assert (home / "broker.log.1").stat().st_size == supervisor.LOG_LIMIT + 1
+    assert not (home / "broker.log").exists()
+
+    (home / "broker.log").write_bytes(b"small")
+    supervisor.rotate_log(home)
+    assert (home / "broker.log").read_bytes() == b"small"
+
+
+# -- the plugin's hook points ------------------------------------------------
+
+
+class SettingsCtx:
+    """Just enough of Hermes's plugin context for the supervisor's settings."""
+
+    def __init__(self, settings: dict[str, Any]) -> None:
+        self.settings = settings
+        self.hooks: list[Any] = []
+        self.tools: dict[str, Any] = {}
+
+    def get_config(self, key, default=None):
+        return self.settings.get(key, default)
+
+    def register_hook(self, name, callback):
+        self.hooks.append(name)
+
+    def register_middleware(self, kind, callback):
+        pass
+
+    def register_tool(self, name, handler, **kwargs):
+        self.tools[name] = handler
+
+    def session_cwd(self):
+        return ""
+
+
+@pytest.mark.real_supervisor
+def test_tool_call_restarts_a_stopped_broker_and_retries_once(home, brokers, monkeypatch):
+    port = free_port()
+    url = f"http://127.0.0.1:{port}"
+    home.mkdir()
+    # A broker is running, as one would be from earlier in the session...
+    first = supervisor.spawn(home, port)
+    assert supervisor._wait_usable(url, home, time.monotonic() + 20, first) is None
+    tools_module.reset_state()
+    monkeypatch.setattr(tools_module, "_CTX", SettingsCtx({"broker_url": url}))
+    assert tools_module._token()
+    # ...and then it stops.
+    kill_pid(first.pid)
+    first.wait(timeout=10)
+
+    calls: list[float] = []
+    real = supervisor.ensure_broker
+
+    def counting(timeout=supervisor.DEFAULT_TIMEOUT, **kwargs):
+        calls.append(timeout)
+        return real(timeout, **kwargs)
+
+    monkeypatch.setattr(supervisor, "ensure_broker", counting)
+
+    answer = json.loads(tools_module.review_reply({"thread_id": "t-1", "body": "hi"}))
+
+    # The retry reached a broker: the new one, which has never heard of t-1.
+    assert answer["success"] is False
+    assert answer["error"].startswith("broker returned 404"), answer
+    assert len(calls) == 1
+    live = [p for p in supervisor.spawned() if p.poll() is None]
+    assert len(live) == 1 and live[0].pid != first.pid
+    assert health(url)["pid"] == live[0].pid
+
+    # Down again, and this time it cannot be brought back: one attempt, no loop.
+    kill_pid(live[0].pid)
+    live[0].wait(timeout=10)
+    monkeypatch.setattr(
+        supervisor, "ensure_broker", lambda timeout=0, **kw: calls.append(timeout) or "nope"
+    )
+    answer = json.loads(tools_module.review_reply({"thread_id": "t-1", "body": "hi"}))
+    assert answer == {"success": False, "error": f"review broker is not reachable at {url}"}
+    assert len(calls) == 2
+    tools_module.reset_state()
+
+
+def test_a_tool_call_without_a_token_asks_for_the_broker(
+    home, monkeypatch, no_broker_supervision
+):
+    home.mkdir()
+    tools_module.reset_state()
+    monkeypatch.setattr(tools_module, "_CTX", SettingsCtx({"broker_url": "http://127.0.0.1:1"}))
+
+    answer = json.loads(tools_module.review_reply({"thread_id": "t-1", "body": "hi"}))
+
+    assert answer == {"success": False, "error": tools_module.NO_TOKEN}
+    assert len(no_broker_supervision) == 1
+    assert no_broker_supervision[0]["url"] == "http://127.0.0.1:1"
+    tools_module.reset_state()
+
+
+def test_plugin_load_does_not_wait_for_the_broker(home, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow(timeout=0, **kwargs):
+        started.set()
+        release.wait(10)
+        return None
+
+    monkeypatch.setattr(supervisor, "ensure_broker", slow)
+    tools_module.reset_state()
+    ctx = SettingsCtx({"broker_url": "http://127.0.0.1:1"})
+    loader = threading.Thread(target=vscode_review.register, args=(ctx,), daemon=True)
+    try:
+        loader.start()
+        loader.join(2.0)
+        assert not loader.is_alive(), "plugin load waited for the broker"
+        assert started.wait(5), "plugin load never asked for the broker"
+        assert ctx.tools, "plugin load did not finish registering"
+    finally:
+        release.set()
+        tools_module.reset_state()

@@ -56,7 +56,7 @@ run = "uv run pytest -q -p no:cacheprovider"
 [tasks."test:plugin"]
 description = "Hermes plugin tests (pytest, stdlib plugin)"
 dir = "{{ config_root }}/plugin/vscode-review"
-run = "uv run --no-project --with pytest python -m pytest tests -q -p no:cacheprovider"
+run = "uv run --no-project --with pytest --with aiohttp python -m pytest tests -q -p no:cacheprovider"
 
 [tasks."test:extension"]
 description = "VS Code extension tests (vitest)"

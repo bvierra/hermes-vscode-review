@@ -29,6 +29,7 @@ from typing import Any
 
 from . import client as client_module
 from . import snapshot as snapshot_module
+from . import supervisor
 from .background import SessionWorker
 from .client import BrokerClient, BrokerError, BrokerUnavailable, load_token
 from .delivery import (
@@ -377,28 +378,94 @@ def _unreachable() -> str:
     return f"review broker is not reachable at {broker_url()}"
 
 
-def _token() -> str | None:
+def manage_broker() -> bool:
+    """Whether this plugin may start (and replace) the broker itself."""
+    try:
+        raw = _CTX.get_config("manage_broker", True)
+    except Exception:
+        log.exception("the vscode-review setting manage_broker could not be read")
+        return True
+    if isinstance(raw, str):
+        return raw.strip().lower() not in ("false", "no", "0", "off")
+    return True if raw is None else bool(raw)
+
+
+def ensure_broker(timeout: float = supervisor.DEFAULT_TIMEOUT) -> str | None:
+    """Make sure the broker is up; None when it is, else why not. Never raises."""
+    try:
+        return supervisor.ensure_broker(timeout, url=broker_url(), manage=manage_broker())
+    except Exception as exc:
+        log.exception("vscode-review could not check on the review broker")
+        return f"the review broker could not be checked: {exc}"
+
+
+_SUPERVISING = threading.Lock()
+
+
+def start_broker_in_background() -> None:
+    """Check on the broker from a daemon thread, for callers that must not wait.
+
+    One at a time: a hook that finds no token on every turn must not pile up
+    threads while the first one is still waiting for the broker to come up.
+    """
+    if not _SUPERVISING.acquire(blocking=False):
+        return
+
+    def run() -> None:
+        try:
+            ensure_broker()
+        finally:
+            _SUPERVISING.release()
+
+    try:
+        threading.Thread(target=run, name="vscode-review-broker", daemon=True).start()
+    except BaseException:
+        _SUPERVISING.release()
+        raise
+
+
+def _token(wait: bool = False) -> str | None:
     """The broker's shared secret, read once it exists.
 
-    A missing token means the broker has never been started, which is a
-    perfectly ordinary state for a machine that does not use the review UI. It
-    is said once and then left alone, so that starting the broker later is all
-    that is needed.
+    A missing token means the broker has never been started. The plugin
+    starts it: a tool call (``wait``) waits for that, within the supervisor's
+    bound, and reads the token again; a hook only sets it going in the
+    background, so a later turn finds the token. When it still cannot be
+    found, that is said once and then left alone.
     """
     global _TOKEN, _TOKEN_MISSING_LOGGED
     if _TOKEN is None:
         _TOKEN = load_token()
+        if _TOKEN is None:
+            if wait:
+                ensure_broker()
+                _TOKEN = load_token()
+            else:
+                start_broker_in_background()
         if _TOKEN is None and not _TOKEN_MISSING_LOGGED:
             _TOKEN_MISSING_LOGGED = True
             log.info("vscode-review is idle: %s", NO_TOKEN)
     return _TOKEN
 
 
-def _client() -> BrokerClient | None:
-    token = _token()
+def _client(wait: bool = False) -> BrokerClient | None:
+    token = _token(wait)
     if token is None:
         return None
     return BrokerClient(broker_url(), token)
+
+
+def _with_restart(call: Any) -> str:
+    """Run a tool's body; if the broker is down, start it and try once more."""
+    global _TOKEN
+    try:
+        return call()
+    except BrokerUnavailable:
+        if ensure_broker() is not None:
+            raise
+        # A broker started from nothing has a new token to read.
+        _TOKEN = None
+        return call()
 
 
 def _ensure_loop(client: BrokerClient) -> DeliveryLoop | None:
@@ -1003,59 +1070,7 @@ def _review_job(client: BrokerClient, info: SessionInfo, state: _ReviewJob) -> A
 def review_request(args: dict[str, Any], **kwargs: Any) -> str:
     """Snapshot the tree, post it as a review request, open VS Code."""
     try:
-        client = _client()
-        if client is None:
-            return _fail(NO_TOKEN)
-        repo = str(args.get("repo") or "").strip()
-        base = str(args.get("base") or "").strip()
-        if repo or base:
-            pointed = _point_session(kwargs, repo, base)
-            if pointed is not None:
-                return _fail(pointed)
-        info, error = _session_for(kwargs)
-        if info is None:
-            return _fail(error or NOT_A_REPO)
-
-        paths = args.get("paths") or None
-        if paths is not None and not isinstance(paths, list):
-            return _fail("paths must be a list of repository-relative file paths")
-        note = str(args.get("note") or "").strip()
-
-        made, timed_out, reloaded = _snapshot_for_review(
-            client,
-            info,
-            note=note or None,
-            paths=[str(p) for p in paths] if paths else None,
-        )
-        if reloaded:
-            return _fail(RELOADED)
-        if timed_out:
-            # The snapshot is still coming, and it carries the review request,
-            # so the editor opens on it either way. Saying "try again" would
-            # only ask a second time for the review already on its way.
-            slow: dict[str, Any] = {
-                "success": True,
-                "pending": True,
-                "message": SNAPSHOT_PENDING,
-            }
-            still_shut = _open_editor(info.repo_root or "")
-            if still_shut is not None:
-                slow["editor_error"] = still_shut
-            return json.dumps(slow)
-        if made is None:
-            return _fail(SNAPSHOT_FAILED)
-        result, stored = made
-
-        answer: dict[str, Any] = {
-            "success": True,
-            "snapshot_seq": int(stored.get("seq") or 0),
-            "files": len(result.files),
-            "truncated": bool(result.truncated),
-        }
-        failed = _open_editor(info.repo_root or "")
-        if failed is not None:
-            answer["editor_error"] = failed
-        return json.dumps(answer)
+        return _with_restart(lambda: _review_request(args, kwargs))
     except BrokerUnavailable:
         return _fail(_unreachable())
     except BrokerError as exc:
@@ -1065,27 +1080,66 @@ def review_request(args: dict[str, Any], **kwargs: Any) -> str:
         return _fail(f"review_request failed: {exc}")
 
 
+def _review_request(args: dict[str, Any], kwargs: dict[str, Any]) -> str:
+    client = _client(wait=True)
+    if client is None:
+        return _fail(NO_TOKEN)
+    repo = str(args.get("repo") or "").strip()
+    base = str(args.get("base") or "").strip()
+    if repo or base:
+        pointed = _point_session(kwargs, repo, base)
+        if pointed is not None:
+            return _fail(pointed)
+    info, error = _session_for(kwargs)
+    if info is None:
+        return _fail(error or NOT_A_REPO)
+
+    paths = args.get("paths") or None
+    if paths is not None and not isinstance(paths, list):
+        return _fail("paths must be a list of repository-relative file paths")
+    note = str(args.get("note") or "").strip()
+
+    made, timed_out, reloaded = _snapshot_for_review(
+        client,
+        info,
+        note=note or None,
+        paths=[str(p) for p in paths] if paths else None,
+    )
+    if reloaded:
+        return _fail(RELOADED)
+    if timed_out:
+        # The snapshot is still coming, and it carries the review request,
+        # so the editor opens on it either way. Saying "try again" would
+        # only ask a second time for the review already on its way.
+        slow: dict[str, Any] = {
+            "success": True,
+            "pending": True,
+            "message": SNAPSHOT_PENDING,
+        }
+        still_shut = _open_editor(info.repo_root or "")
+        if still_shut is not None:
+            slow["editor_error"] = still_shut
+        return json.dumps(slow)
+    if made is None:
+        return _fail(SNAPSHOT_FAILED)
+    result, stored = made
+
+    answer: dict[str, Any] = {
+        "success": True,
+        "snapshot_seq": int(stored.get("seq") or 0),
+        "files": len(result.files),
+        "truncated": bool(result.truncated),
+    }
+    failed = _open_editor(info.repo_root or "")
+    if failed is not None:
+        answer["editor_error"] = failed
+    return json.dumps(answer)
+
+
 def review_reply(args: dict[str, Any], **kwargs: Any) -> str:
     """Answer one of the user's threads, and optionally resolve it."""
     try:
-        client = _client()
-        if client is None:
-            return _fail(NO_TOKEN)
-        thread_id = str(args.get("thread_id") or "").strip()
-        if not thread_id:
-            return _fail("thread_id is required")
-        body = str(args.get("body") or "")
-        if not body.strip():
-            return _fail("body is required: a reply has to say something")
-        resolve = bool(args.get("resolve"))
-
-        client.reply(thread_id, body, resolve)
-        return json.dumps(
-            {
-                "success": True,
-                "thread_status": _thread_status(client, kwargs, thread_id, resolve),
-            }
-        )
+        return _with_restart(lambda: _review_reply(args, kwargs))
     except BrokerUnavailable:
         return _fail(_unreachable())
     except BrokerError as exc:
@@ -1095,21 +1149,31 @@ def review_reply(args: dict[str, Any], **kwargs: Any) -> str:
         return _fail(f"review_reply failed: {exc}")
 
 
+def _review_reply(args: dict[str, Any], kwargs: dict[str, Any]) -> str:
+    client = _client(wait=True)
+    if client is None:
+        return _fail(NO_TOKEN)
+    thread_id = str(args.get("thread_id") or "").strip()
+    if not thread_id:
+        return _fail("thread_id is required")
+    body = str(args.get("body") or "")
+    if not body.strip():
+        return _fail("body is required: a reply has to say something")
+    resolve = bool(args.get("resolve"))
+
+    client.reply(thread_id, body, resolve)
+    return json.dumps(
+        {
+            "success": True,
+            "thread_status": _thread_status(client, kwargs, thread_id, resolve),
+        }
+    )
+
+
 def review_threads(args: dict[str, Any], **kwargs: Any) -> str:
     """List this session's review threads and the whole exchange on each."""
     try:
-        client = _client()
-        if client is None:
-            return _fail(NO_TOKEN)
-        info, error = _session_for(kwargs)
-        if info is None:
-            return _fail(error or NOT_A_REPO)
-        status = str(args.get("status") or "open")
-        if status not in THREAD_STATUSES:
-            return _fail(f"unknown status: {status}")
-
-        rows = client.threads(info.session_id, status)
-        return json.dumps({"success": True, "threads": [_thread_view(r) for r in rows]})
+        return _with_restart(lambda: _review_threads(args, kwargs))
     except BrokerUnavailable:
         return _fail(_unreachable())
     except BrokerError as exc:
@@ -1117,6 +1181,21 @@ def review_threads(args: dict[str, Any], **kwargs: Any) -> str:
     except Exception as exc:
         log.exception("review_threads failed")
         return _fail(f"review_threads failed: {exc}")
+
+
+def _review_threads(args: dict[str, Any], kwargs: dict[str, Any]) -> str:
+    client = _client(wait=True)
+    if client is None:
+        return _fail(NO_TOKEN)
+    info, error = _session_for(kwargs)
+    if info is None:
+        return _fail(error or NOT_A_REPO)
+    status = str(args.get("status") or "open")
+    if status not in THREAD_STATUSES:
+        return _fail(f"unknown status: {status}")
+
+    rows = client.threads(info.session_id, status)
+    return json.dumps({"success": True, "threads": [_thread_view(r) for r in rows]})
 
 
 # --------------------------------------------------------------------------
