@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#232A4D"/>
+      <stop offset="1" stop-color="#151A33"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F6C95C"/>
+      <stop offset="1" stop-color="#D9952B"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g transform="translate(34 6)">
+    <!-- wing: three feathers sweeping back from the bubble -->
+    <path d="M168 176 C120 160 76 168 46 200 C92 206 132 206 168 212 Z" fill="url(#gold)"/>
+    <path d="M168 224 C126 214 90 224 66 254 C104 258 138 256 168 260 Z" fill="url(#gold)" opacity="0.9"/>
+    <path d="M168 272 C134 266 106 276 88 302 C118 304 144 302 168 306 Z" fill="url(#gold)" opacity="0.8"/>
+    <!-- comment bubble -->
+    <path d="M196 142 H394 A40 40 0 0 1 434 182 V306 A40 40 0 0 1 394 346 H254 L196 396 V346 A40 40 0 0 1 156 306 V182 A40 40 0 0 1 196 142 Z" fill="#F3F5FB"/>
+    <!-- diff lines -->
+    <rect x="190" y="184" width="210" height="28" rx="14" fill="#2EA043"/>
+    <rect x="190" y="230" width="160" height="28" rx="14" fill="#E5534B"/>
+    <rect x="190" y="276" width="190" height="28" rx="14" fill="#9AA3B8"/>
+  </g>
+</svg>

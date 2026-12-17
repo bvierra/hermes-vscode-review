@@ -6,6 +6,11 @@
   "private": true,
   "publisher": "hermes",
   "license": "MIT",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#151A33",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.95.0"
   },

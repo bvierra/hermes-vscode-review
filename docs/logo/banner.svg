@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1B2142"/>
+      <stop offset="1" stop-color="#0E1124"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.36" r="0.42">
+      <stop offset="0" stop-color="#F2B84B" stop-opacity="0.30"/>
+      <stop offset="0.45" stop-color="#3B6FD8" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#0E1124" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F6C95C"/>
+      <stop offset="1" stop-color="#D9952B"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="600" fill="url(#bg)"/>
+  <rect x="59" y="92" width="172" height="14" rx="7" fill="#9AA3B8" opacity="0.08"/><rect x="46" y="126" width="256" height="14" rx="7" fill="#2EA043" opacity="0.16"/><rect x="52" y="160" width="227" height="14" rx="7" fill="#9AA3B8" opacity="0.08"/><rect x="47" y="194" width="239" height="14" rx="7" fill="#E5534B" opacity="0.14"/><rect x="51" y="228" width="99" height="14" rx="7" fill="#9AA3B8" opacity="0.08"/><rect x="48" y="262" width="197" height="14" rx="7" fill="#E5534B" opacity="0.14"/><rect x="110" y="296" width="113" height="14" rx="7" fill="#9AA3B8" opacity="0.08"/><rect x="112" y="330" width="105" height="14" rx="7" fill="#2EA043" opacity="0.16"/><rect x="120" y="466" width="147" height="14" rx="7" fill="#2EA043" opacity="0.16"/><rect x="114" y="500" width="237" height="14" rx="7" fill="#9AA3B8" opacity="0.08"/><rect x="1030" y="92" width="102" height="14" rx="7" fill="#2EA043" opacity="0.16"/><rect x="911" y="126" width="232" height="14" rx="7" fill="#9AA3B8" opacity="0.08"/><rect x="945" y="160" width="197" height="14" rx="7" fill="#2EA043" opacity="0.16"/><rect x="885" y="194" width="236" height="14" rx="7" fill="#E5534B" opacity="0.14"/><rect x="970" y="228" width="116" height="14" rx="7" fill="#E5534B" opacity="0.14"/><rect x="963" y="262" width="185" height="14" rx="7" fill="#2EA043" opacity="0.16"/><rect x="919" y="296" width="234" height="14" rx="7" fill="#E5534B" opacity="0.14"/><rect x="875" y="330" width="217" height="14" rx="7" fill="#9AA3B8" opacity="0.08"/><rect x="931" y="466" width="170" height="14" rx="7" fill="#9AA3B8" opacity="0.08"/><rect x="940" y="500" width="182" height="14" rx="7" fill="#E5534B" opacity="0.14"/>
+  <rect width="1200" height="600" fill="url(#glow)"/>
+
+  <!-- corner brackets -->
+  <path d="M28 70 V28 H70" stroke="#5B9BFF" stroke-width="2.5" fill="none" opacity="0.7"/>
+  <path d="M1130 28 H1172 V70" stroke="#5B9BFF" stroke-width="2.5" fill="none" opacity="0.7"/>
+  <path d="M28 530 V572 H70" stroke="#5B9BFF" stroke-width="2.5" fill="none" opacity="0.7"/>
+  <path d="M1130 572 H1172 V530" stroke="#5B9BFF" stroke-width="2.5" fill="none" opacity="0.7"/>
+  <text x="52" y="56" font-family="Cascadia Code" font-size="15" letter-spacing="3" fill="#9FB2D8">COMMUNITY PLUGIN</text>
+  <text x="1148" y="56" text-anchor="end" font-family="Cascadia Code" font-size="15" letter-spacing="3" fill="#9FB2D8">HERMES ⇄ VS CODE</text>
+
+  <!-- the mark: a winged review comment carrying a diff -->
+  <g transform="translate(470.6 52) scale(0.56)">
+    <path d="M168 176 C120 160 76 168 46 200 C92 206 132 206 168 212 Z" fill="url(#gold)"/>
+    <path d="M168 224 C126 214 90 224 66 254 C104 258 138 256 168 260 Z" fill="url(#gold)" opacity="0.9"/>
+    <path d="M168 272 C134 266 106 276 88 302 C118 304 144 302 168 306 Z" fill="url(#gold)" opacity="0.8"/>
+    <path d="M196 142 H394 A40 40 0 0 1 434 182 V306 A40 40 0 0 1 394 346 H254 L196 396 V346 A40 40 0 0 1 156 306 V182 A40 40 0 0 1 196 142 Z" fill="#F3F5FB"/>
+    <rect x="190" y="184" width="210" height="28" rx="14" fill="#2EA043"/>
+    <rect x="190" y="230" width="160" height="28" rx="14" fill="#E5534B"/>
+    <rect x="190" y="276" width="190" height="28" rx="14" fill="#9AA3B8"/>
+  </g>
+
+  <text x="600.0" y="356" text-anchor="middle" font-family="Cascadia Code" font-size="18" letter-spacing="6" fill="#F2B84B">HERMES PLUGIN</text>
+  <text x="600.0" y="440" text-anchor="middle" font-family="Bahnschrift" font-weight="bold" font-size="92" letter-spacing="2" fill="#000000" opacity="0.35" transform="translate(3 4)">VS CODE REVIEW</text>
+  <text x="600.0" y="440" text-anchor="middle" font-family="Bahnschrift" font-weight="bold" font-size="92" letter-spacing="2" fill="#F3F5FB">VS CODE REVIEW</text>
+  <line x1="180.0" y1="486" x2="255.0" y2="486" stroke="#5B9BFF" stroke-width="2" stroke-dasharray="3 4" opacity="0.8"/>
+  <line x1="945.0" y1="486" x2="1020.0" y2="486" stroke="#5B9BFF" stroke-width="2" stroke-dasharray="3 4" opacity="0.8"/>
+  <text x="600.0" y="492" text-anchor="middle" font-family="Cascadia Code" font-size="19" fill="#C9D3EA">Review Hermes's diffs. Comments go back to the session.</text>
+</svg>
