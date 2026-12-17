@@ -389,11 +389,18 @@ and snapshots are skipped and logged. Nothing is ever raised into a turn.
 mise run uninstall            # or: scripts/install.sh --uninstall --dry-run
 ```
 
-This removes the old broker service if it is still there, and stops the running broker with its own
-`stop` command (which needs a Python with aiohttp: `broker/.venv` after `mise run setup:broker`, or a
-`python3` that has it; otherwise it warns). In every profile it disables the plugin, unsets
-`allow_gateway_injection` and removes the symlink. It also uninstalls the VS Code extension. Steps that
-undo something already gone only warn, so the uninstall can be run twice.
+This removes the old broker service if it is still there, along with its `systemctl --user edit`
+drop-in; any `Environment=` lines the drop-in set are printed first, since the plugin-started broker
+doesn't read them (see **Moving the port or the data directory** under [Configuration](#configuration)).
+In every profile it disables the plugin, unsets `allow_gateway_injection` and removes the symlink.
+Then it stops the running broker with the broker's own `stop` command. That needs a Python with
+aiohttp: `broker/.venv` if you ran `mise run setup:broker`, else Hermes's own Python (the interpreter
+on the `#!` line of the `hermes` command), else a `python3` that has it; with none it warns. It also
+uninstalls the VS Code extension. Steps that undo something already gone only warn, so the uninstall
+can be run twice.
+
+Then restart Hermes: `hermes gateway restart`, and restart the desktop app. A Hermes that is still
+running keeps the plugin loaded, and its next review tool call would start the broker again.
 
 The broker's data in `~/.hermes/plugin-data/vscode-review/` is **kept**. Delete it by hand if you want
 it gone.
