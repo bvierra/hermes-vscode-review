@@ -320,24 +320,67 @@ preflight_plugin_dirs() {
 # needs: every step is tolerated. The one thing that is not done after a
 # failure is deleting the unit file, since a unit that did not stop is still
 # serving and its file is the only handle left to stop it by.
+#
+# The old unit's drop-in directory (what `systemctl --user edit` writes, and
+# how the old README moved the port and the data directory) goes with it. The
+# broker the plugin starts never reads it, so whatever it set is lost; the
+# drop-in's Environment= lines are printed first, so that is not silent. A
+# drop-in an earlier migration left behind, with the unit already gone, is
+# handled the same way.
 remove_old_unit() {
 	printf '\n== old broker service ==\n'
 	if ! command -v systemctl >/dev/null 2>&1; then
 		run_note "systemctl not found (no systemd here, e.g. macOS); nothing to migrate"
 		return 0
 	fi
-	if [[ ! -e $UNIT_FILE && ! -L $UNIT_FILE ]]; then
+	local dropin="$UNIT_FILE.d" have_unit=0 have_dropin=0
+	[[ -e $UNIT_FILE || -L $UNIT_FILE ]] && have_unit=1
+	[[ -d $dropin ]] && have_dropin=1
+	if ((!have_unit && !have_dropin)); then
 		run_note "no old $UNIT_NAME at $UNIT_FILE; nothing to migrate"
 		return 0
 	fi
-	local before="$TOLERATED"
-	run_tolerant systemctl --user disable --now "$UNIT_NAME"
-	if ((TOLERATED > before)); then
-		warn "$UNIT_NAME did not stop; $UNIT_FILE is left in place. Stop it by hand: systemctl --user disable --now $UNIT_NAME"
-		return 0
+	if ((!have_unit)); then
+		run_note "no old $UNIT_NAME at $UNIT_FILE, but its drop-in is still there"
 	fi
-	run_tolerant rm -f "$UNIT_FILE"
+	if ((have_unit)); then
+		local before="$TOLERATED"
+		run_tolerant systemctl --user disable --now "$UNIT_NAME"
+		if ((TOLERATED > before)); then
+			warn "$UNIT_NAME did not stop; $UNIT_FILE is left in place. Stop it by hand: systemctl --user disable --now $UNIT_NAME"
+			return 0
+		fi
+	fi
+	if ((have_dropin)); then
+		report_old_dropin "$dropin"
+	fi
+	if ((have_unit)); then
+		run_tolerant rm -f "$UNIT_FILE"
+	fi
+	if ((have_dropin)); then
+		run_tolerant rm -rf "$dropin"
+	fi
 	run_tolerant systemctl --user daemon-reload
+}
+
+# Warns about an old unit's drop-in and every Environment= line it set.
+report_old_dropin() {
+	local dropin="$1" conf line settings=""
+	for conf in "$dropin"/*.conf; do
+		[[ -f $conf ]] || continue
+		while IFS= read -r line || [[ -n $line ]]; do
+			line="${line%$'\r'}"
+			line="${line#"${line%%[![:space:]]*}"}"
+			if [[ $line == Environment=* ]]; then
+				settings+="    $line"$'\n'
+			fi
+		done <"$conf"
+	done
+	if [[ -z $settings ]]; then
+		settings=$'    (no Environment= lines)\n'
+	fi
+	warn "the old unit's drop-in $dropin is removed with it. The broker the plugin starts does not read it, so these settings no longer apply:
+${settings}  To keep them, set them where the plugin starts the broker: see \"Moving the port or the data directory\" under Configuration in the README."
 }
 
 install_plugin() {

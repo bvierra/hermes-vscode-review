@@ -552,6 +552,51 @@ case_migration_install_removes_the_old_unit() {
 	if ! grep -qx -- "--user daemon-reload" "$MIGRATE_HOME/systemctl.log"; then
 		fail "systemctl was not asked to daemon-reload"
 	fi
+	# No drop-in: nothing about one, and nothing else removed.
+	assert_stderr_absent "drop-in"
+	assert_absent "rm -rf"
+	pass "$CASE"
+}
+
+# The old README moved the port and the data directory with
+# `systemctl --user edit`, which writes a drop-in beside the unit. The broker
+# the plugin starts never reads it, so those settings are lost: the
+# migration says which ones, and removes the drop-in with the unit.
+case_migration_reports_and_removes_the_drop_in() {
+	CASE="an old unit's drop-in is reported and removed with the unit"
+	local repo="$WORK/repo-stop" dropin="$MIGRATE_UNIT.d"
+	mkdir -p "$dropin"
+	: >"$MIGRATE_UNIT"
+	printf '[Service]\nEnvironment=HERMES_REVIEW_PORT=49000\n' >"$dropin/override.conf"
+	TEST_HOME="$MIGRATE_HOME"
+	TEST_STUBS="$MIGRATE_STUBS"
+	run_install "$repo" --uninstall --profiles default --skip-extension
+	assert_rc_zero
+	assert_stderr_contains "$dropin"
+	assert_stderr_contains "Environment=HERMES_REVIEW_PORT=49000"
+	assert_stderr_contains "Moving the port or the data directory"
+	assert_order \
+		"systemctl --user disable --now hermes-review-broker.service" \
+		"rm -f $MIGRATE_UNIT" \
+		"rm -rf $dropin" \
+		"systemctl --user daemon-reload"
+	if [[ -e $dropin ]]; then
+		fail "the drop-in directory is still there: $dropin"
+	fi
+	# A drop-in left behind by an earlier migration, with the unit file
+	# already gone, is reported and removed all the same.
+	mkdir -p "$dropin"
+	printf '[Service]\nEnvironment=HERMES_REVIEW_HOME=/srv/review\nRestart=always\n' >"$dropin/override.conf"
+	TEST_HOME="$MIGRATE_HOME"
+	TEST_STUBS="$MIGRATE_STUBS"
+	run_install "$repo" --uninstall --profiles default --skip-extension
+	assert_rc_zero
+	assert_stderr_contains "Environment=HERMES_REVIEW_HOME=/srv/review"
+	assert_contains "rm -rf $dropin"
+	if [[ -e $dropin ]]; then
+		fail "the leftover drop-in directory is still there: $dropin"
+	fi
+	rm -rf "$dropin" "$MIGRATE_UNIT"
 	pass "$CASE"
 }
 
@@ -1188,6 +1233,7 @@ EOF
 	case_migration_uninstall_removes_the_old_unit
 	case_migration_absent_is_a_no_op
 	case_migration_refused_stop_only_warns
+	case_migration_reports_and_removes_the_drop_in
 	case_uninstall_stops_the_broker
 	case_uninstall_stops_the_broker_with_python3
 	case_uninstall_stops_the_broker_with_hermes_python
