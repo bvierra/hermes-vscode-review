@@ -122,7 +122,7 @@ def _run(
         # Bytes, not text: a text-mode pipe on Windows writes each "\n" as
         # "\r\n", and ``update-ref --stdin`` rejects every such line.
         env=full_env,
-        **procutil.own_group_kwargs(),
+        **procutil.own_group_kwargs(no_window=True),
     )
     try:
         raw_out, raw_err = proc.communicate(

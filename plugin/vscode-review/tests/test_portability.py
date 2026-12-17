@@ -18,6 +18,7 @@ import snapshot as snap
 import tools as tools_module
 
 CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NO_WINDOW = 0x08000000
 
 
 class FakeProcess:
@@ -118,9 +119,25 @@ def test_spawn_flags_on_windows_create_a_new_process_group(tmp_path, monkeypatch
 
     assert [argv[0] for argv, _ in recording_popen] == ["git", "code"]
     for _, kwargs in recording_popen:
-        assert kwargs["creationflags"] == CREATE_NEW_PROCESS_GROUP
+        assert kwargs["creationflags"] & CREATE_NEW_PROCESS_GROUP
         assert "start_new_session" not in kwargs
         assert not kwargs.get("shell")
+
+
+def test_git_on_windows_never_opens_a_console(tmp_path, monkeypatch, recording_popen):
+    # Hermes often has no console (the desktop app, a background gateway), and
+    # each console program it starts would then flash a window of its own. A
+    # snapshot runs git several times per turn. The editor is a GUI and keeps
+    # the plain flags.
+    on(monkeypatch, "windows")
+    monkeypatch.setattr(tools_module, "code_path", lambda: "code")
+
+    snap._run(str(tmp_path), ["status"])
+    assert tools_module._open_editor(str(tmp_path)) is None
+
+    (_, git_kwargs), (_, code_kwargs) = recording_popen
+    assert git_kwargs["creationflags"] == CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    assert code_kwargs["creationflags"] == CREATE_NEW_PROCESS_GROUP
 
 
 def test_spawn_flags_on_posix_start_a_new_session(tmp_path, monkeypatch, recording_popen):

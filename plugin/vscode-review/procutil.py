@@ -17,6 +17,7 @@ from typing import Any
 
 # Spelled out: ``subprocess`` only defines it on Windows.
 CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NO_WINDOW = 0x08000000
 # SIGKILL does not exist on Windows; the POSIX branch is the only user.
 KILL_SIGNAL = getattr(signal, "SIGKILL", 9)
 
@@ -29,15 +30,22 @@ def is_macos() -> bool:
     return sys.platform == "darwin"
 
 
-def own_group_kwargs() -> dict[str, Any]:
+def own_group_kwargs(*, no_window: bool = False) -> dict[str, Any]:
     """``Popen`` keywords that start the child in a process group of its own.
 
     POSIX: a new session, so the group id is the child's pid and a Ctrl-C in
     Hermes's terminal does not reach it. Windows has no sessions; a new
     process group keeps the console's Ctrl-C away from it instead.
+
+    ``no_window``: for a console program such as git. When Hermes has no
+    console of its own (the desktop app, a background gateway), Windows would
+    otherwise open a console window for each such child. Ignored on POSIX.
     """
     if is_windows():
-        return {"creationflags": CREATE_NEW_PROCESS_GROUP}
+        flags = CREATE_NEW_PROCESS_GROUP
+        if no_window:
+            flags |= CREATE_NO_WINDOW
+        return {"creationflags": flags}
     return {"start_new_session": True}
 
 
