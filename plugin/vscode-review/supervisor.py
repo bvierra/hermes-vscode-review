@@ -8,7 +8,7 @@ kanban worker - so any of them may find the broker missing and start it.
 ``ensure_broker`` is how they agree:
 
 * a broker that answers ``GET /v1/health`` with this plugin's version or a
-  newer one is used as it is;
+  newer one (or with a version that does not parse) is used as it is;
 * an older one is asked to stop (``POST /v1/shutdown``) and replaced, but only
   when the vendored version is strictly newer, so processes running different
   plugin versions never take turns replacing each other;
@@ -173,11 +173,16 @@ def probe(url: str, timeout: float = PROBE_TIMEOUT) -> Health:
 
 
 def is_current(health: Health) -> bool:
-    """Ours, and at least as new as the broker this plugin ships."""
+    """Ours, and at least as new as the broker this plugin ships.
+
+    A version that does not parse (``0.3.0rc1``, a dev build) counts as
+    current: it cannot be shown to be older, and stopping it could replace
+    a newer build with an older one.
+    """
     if health.kind != "ours":
         return False
     theirs = parse_version(health.version)
-    return theirs is not None and theirs >= (parse_version(vendored_version()) or ())
+    return theirs is None or theirs >= (parse_version(vendored_version()) or ())
 
 
 def request_stop(url: str, token: str | None, timeout: float = PROBE_TIMEOUT) -> bool:

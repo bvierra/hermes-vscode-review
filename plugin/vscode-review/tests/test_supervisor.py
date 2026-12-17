@@ -252,6 +252,19 @@ def test_never_replaces_a_newer_broker(home, fake_old, no_spawn):
 
 
 @pytest.mark.real_supervisor
+@pytest.mark.parametrize("version", ["0.3.0rc1", "dev", ""])
+def test_an_unparsable_broker_version_is_never_stopped(home, fake_old, no_spawn, version):
+    """A pre-release or dev build of our own broker is kept, not downgraded."""
+    home.mkdir()
+    (home / "token").write_text(TOKEN + "\n")
+    dev = fake_old(version)
+
+    assert supervisor.ensure_broker(5.0, url=dev.url, home=home) is None
+    assert dev.posts() == []
+    assert no_spawn == []
+
+
+@pytest.mark.real_supervisor
 @pytest.mark.parametrize("status", [404, 401])
 def test_old_broker_without_health_is_left_alone(home, fake_old, no_spawn, caplog, status):
     """A broker from before the health route: 404, or 401 from its token check."""
