@@ -1,18 +1,19 @@
 /**
  * Getting this window the broker's token, and keeping it.
  *
- * The broker writes its token inside WSL, mode 0600, next to its database.
- * This window runs on the Windows side, where that file is readable over the
- * same UNC share the workspace folders come through — so the usual path is
- * silent: find the distro and user from a WSL workspace folder, read the
- * token, store it. Anything else (no WSL folder, a different distro, a
- * permission refusal) falls back to asking the user to paste it.
+ * The broker writes its token, mode 0600, next to its database. The usual
+ * path is silent: try `$HERMES_REVIEW_HOME/token`, then the WSL home behind a
+ * `\\wsl.localhost` workspace folder (Hermes in WSL, this window on Windows),
+ * then this machine's own home (Hermes on the same machine), and store the
+ * first token found. Anything else (a different distro, a permission
+ * refusal) falls back to asking the user to paste it.
  */
 
 import { promises as fs } from "fs";
+import * as os from "os";
 import * as vscode from "vscode";
 
-import { tokenPathFor, wslHomeFor, type WslHome } from "./paths";
+import { localTokenPath, tokenCandidates } from "./paths";
 
 /** Where the token is kept between windows. */
 export const TOKEN_KEY = "hermesReview.token";
@@ -40,8 +41,7 @@ export async function connect(
 
   const pasted = await vscode.window.showInputBox({
     title: "Connect to the Hermes review broker",
-    prompt:
-      "Paste the broker token (~/.hermes/plugin-data/vscode-review/token in WSL)",
+    prompt: `Paste the broker token (${localTokenPath(os.homedir())}, or ~/.hermes/plugin-data/vscode-review/token in WSL)`,
     password: true,
     ignoreFocusOut: true,
     validateInput: (value) =>
@@ -62,31 +62,25 @@ export async function disconnect(
   await context.secrets.delete(TOKEN_KEY);
 }
 
-/** The token read over the UNC share, or `undefined` if it cannot be. */
+/** The first token found where the broker keeps it, or `undefined`. */
 async function readTokenFile(): Promise<string | undefined> {
-  const home = firstWslHome();
-  if (home === null) {
-    return undefined;
-  }
-  try {
-    const raw = await fs.readFile(tokenPathFor(home), "utf8");
-    const token = raw.trim();
-    return token || undefined;
-  } catch {
-    // No broker has ever run, or Windows cannot read the share: ask instead.
-    return undefined;
-  }
-}
-
-/** The distro and user of the first workspace folder that lives in WSL. */
-function firstWslHome(): WslHome | null {
-  for (const folder of vscode.workspace.workspaceFolders ?? []) {
-    // `fsPath`, never `path`: on a `file://wsl.localhost/...` URI the latter
-    // is `/<distro>/...`, which is not a path on either side.
-    const home = wslHomeFor(folder.uri.fsPath);
-    if (home !== null) {
-      return home;
+  const candidates = tokenCandidates({
+    reviewHome: process.env.HERMES_REVIEW_HOME,
+    homeDir: os.homedir(),
+    folders: (vscode.workspace.workspaceFolders ?? []).map(
+      (folder) => folder.uri,
+    ),
+  });
+  for (const path of candidates) {
+    try {
+      const token = (await fs.readFile(path, "utf8")).trim();
+      if (token) {
+        return token;
+      }
+    } catch {
+      // Not there, or not readable from here (a share Windows cannot reach):
+      // try the next place, and ask once none is left.
     }
   }
-  return null;
+  return undefined;
 }

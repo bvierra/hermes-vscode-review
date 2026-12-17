@@ -289,3 +289,52 @@ export function wslHomeFor(uncPath: string): WslHome | null {
 export function tokenPathFor(home: WslHome): string {
   return `\\\\${home.host}\\${home.distro}\\home\\${home.user}\\.hermes\\plugin-data\\vscode-review\\token`;
 }
+
+/** What the token lookup reads from the machine this window runs on. */
+export interface TokenLookup {
+  /** `$HERMES_REVIEW_HOME`, when it is set. */
+  readonly reviewHome?: string;
+  /** `os.homedir()`. */
+  readonly homeDir: string;
+  /** This window's workspace folders. */
+  readonly folders: readonly UriLike[];
+}
+
+/** `<dir>/<names...>`, with the separator `dir` itself is written in. */
+function joinUnder(dir: string, ...names: string[]): string {
+  const sep = dir.includes("\\") ? "\\" : "/";
+  const base = dir.replace(/[\\/]+$/, "");
+  return [base, ...names].join(sep);
+}
+
+/** The broker's token file under this machine's own home directory. */
+export function localTokenPath(homeDir: string): string {
+  return joinUnder(homeDir, ".hermes", "plugin-data", "vscode-review", "token");
+}
+
+/**
+ * Every place the broker's token may be, in the order to try them.
+ *
+ * `$HERMES_REVIEW_HOME/token` first (the broker's own override), then the
+ * WSL home behind the first WSL workspace folder (Hermes in WSL, this window
+ * on Windows), then this machine's own home (Hermes on the same machine).
+ */
+export function tokenCandidates(lookup: TokenLookup): string[] {
+  const candidates: string[] = [];
+  const reviewHome = lookup.reviewHome?.trim();
+  if (reviewHome) {
+    candidates.push(joinUnder(reviewHome, "token"));
+  }
+  for (const folder of lookup.folders) {
+    // `fsPath`, never `path`: see `wslPathFor`.
+    const home = wslHomeFor(folder.fsPath);
+    if (home !== null) {
+      candidates.push(tokenPathFor(home));
+      break;
+    }
+  }
+  if (lookup.homeDir.trim()) {
+    candidates.push(localTokenPath(lookup.homeDir));
+  }
+  return candidates;
+}
