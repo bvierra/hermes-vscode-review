@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import aiohttp
 import pytest
@@ -180,6 +181,99 @@ def test_stop_command_stops_a_running_broker(tmp_path):
         assert stopped.returncode == 0, stopped.stdout + stopped.stderr
         assert broker.wait(timeout=10) == 0
         assert asyncio.run(health_status(port)) is None
+    finally:
+        if broker.poll() is None:
+            broker.kill()
+            broker.wait()
+        broker.stdout.close()
+
+
+def open_silent_socket(port: int, token: str) -> socket.socket:
+    """Open the event socket by hand and then never read from it again.
+
+    A window that is asleep: it will not answer the broker's close frame,
+    which an aiohttp client would do on its own.
+    """
+    sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+    sock.sendall(
+        (
+            "GET /v1/events HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n"
+            f"Authorization: Bearer {token}\r\n"
+            "\r\n"
+        ).encode()
+    )
+    answer = b""
+    while b"\r\n\r\n" not in answer:
+        chunk = sock.recv(4096)
+        assert chunk, f"the broker closed the handshake: {answer!r}"
+        answer += chunk
+    assert answer.startswith(b"HTTP/1.1 101"), answer
+    return sock
+
+
+class SilentClose:
+    """Lets the test close a hand-made socket like an aiohttp one."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self.sock = sock
+
+    async def close(self) -> None:
+        self.sock.close()
+
+
+@pytest.mark.parametrize("client", ["aiohttp", "silent"])
+def test_shutdown_with_a_websocket_client_exits_promptly(tmp_path, client):
+    """An open event socket does not keep a stopping broker alive, whether
+    the window answers the close (aiohttp) or never does (silent)."""
+    port = free_port()
+    home = tmp_path / "home"
+    env = broker_env(home, port)
+    broker = subprocess.Popen(
+        [sys.executable, "-m", "hermes_review_broker", "serve"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while asyncio.run(health_status(port)) != 200:
+            assert broker.poll() is None, broker.stdout.read()
+            assert time.monotonic() < deadline, "the broker never came up"
+            time.sleep(0.1)
+        token = (home / "token").read_text().strip()
+        auth = {"Authorization": f"Bearer {token}"}
+
+        async def connect_then_stop() -> float:
+            async with aiohttp.ClientSession() as http:
+                if client == "aiohttp":
+                    ws: Any = await http.ws_connect(
+                        f"ws://127.0.0.1:{port}/v1/events", headers=auth
+                    )
+                    await ws.send_json({"type": "hello", "folders": []})
+                else:
+                    ws = SilentClose(open_silent_socket(port, token))
+                # The handler has registered the socket once it is upgraded.
+                await asyncio.sleep(0.2)
+                async with http.post(
+                    f"http://127.0.0.1:{port}/v1/shutdown", headers=auth
+                ) as resp:
+                    assert resp.status == 202
+                stopped_at = time.monotonic()
+                # Keep the socket open, unread, until the process is gone.
+                while broker.poll() is None and time.monotonic() - stopped_at < 8:
+                    await asyncio.sleep(0.05)
+                took = time.monotonic() - stopped_at
+                await ws.close()
+                return took
+
+        took = asyncio.run(connect_then_stop())
+
+        assert broker.poll() is not None, "the broker was still running after 8 s"
+        assert took < 3.0, f"the broker took {took:.2f}s to exit"
+        assert broker.returncode == 0
     finally:
         if broker.poll() is None:
             broker.kill()

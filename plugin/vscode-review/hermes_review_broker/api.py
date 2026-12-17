@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from typing import Any
 
-from aiohttp import web
+from aiohttp import WSCloseCode, web
 
 from . import __version__
 from .events import DEFAULT_BACKLOG, EventHub
@@ -90,6 +90,7 @@ WAKEUPS: web.AppKey["Wakeups"] = web.AppKey("wakeups")
 PRESENCE: web.AppKey["Presence"] = web.AppKey("presence")
 SUBMITS: web.AppKey[dict[str, asyncio.Lock]] = web.AppKey("submits")
 SHUTDOWN: web.AppKey[asyncio.Event] = web.AppKey("shutdown")
+SOCKETS: web.AppKey[set[web.WebSocketResponse]] = web.AppKey("sockets")
 
 
 # --------------------------------------------------------------------------
@@ -1307,7 +1308,15 @@ async def get_events(request: web.Request) -> web.StreamResponse:
     app = request.app
     ws = web.WebSocketResponse(heartbeat=WS_HEARTBEAT_SECONDS)
     await ws.prepare(request)
+    app[SOCKETS].add(ws)
+    try:
+        await _serve_socket(app, ws)
+    finally:
+        app[SOCKETS].discard(ws)
+    return ws
 
+
+async def _serve_socket(app: web.Application, ws: web.WebSocketResponse) -> None:
     with app[EVENTS].subscribe() as subscription:
         # Two directions, two tasks: whichever ends first ends the socket —
         # the client hanging up, or a push failing on a dead connection.
@@ -1326,7 +1335,24 @@ async def get_events(request: web.Request) -> web.StreamResponse:
             await asyncio.gather(reading, pushing, return_exceptions=True)
     with contextlib.suppress(Exception):
         await ws.close()
-    return ws
+
+
+async def _close_sockets(app: web.Application) -> None:
+    """Close every event socket as the broker stops.
+
+    Runs before aiohttp waits for in-flight handlers, so the socket handlers
+    finish at once instead of holding the process for the whole shutdown
+    timeout and then for the close of each socket. A window that never
+    answers the close does not hold the stop up either.
+    """
+    sockets = list(app[SOCKETS])
+    await asyncio.gather(
+        *(
+            ws.close(code=WSCloseCode.GOING_AWAY, message=b"broker stopping")
+            for ws in sockets
+        ),
+        return_exceptions=True,
+    )
 
 
 async def _read_client(ws: web.WebSocketResponse) -> None:
@@ -1449,7 +1475,9 @@ def make_app(
     app[PRESENCE] = Presence()
     app[SUBMITS] = {}
     app[SHUTDOWN] = asyncio.Event()
+    app[SOCKETS] = set()
     app.add_routes(routes)
+    app.on_shutdown.append(_close_sockets)
     app.cleanup_ctx.append(_purging(retention_days, purge_interval))
     return app
 
