@@ -41,8 +41,8 @@ config_schema:
     default: "http://127.0.0.1:47913"
     label: Review broker URL
     description: >
-      Where the review broker listens. It binds loopback only; change this
-      only if you moved its port with HERMES_REVIEW_PORT.
+      Where the plugin finds the review broker, and the port it starts it on
+      (loopback only).
   manage_broker:
     type: boolean
     default: true
