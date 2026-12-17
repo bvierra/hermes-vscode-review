@@ -3,6 +3,8 @@
 **Review what Hermes wrote as a diff in VS Code, comment on the lines, and the comments go back to
 the session that wrote the code.** Hermes replies on each thread and resolves the threads it acted on.
 
+![Hermes edits a file and asks for review; a line comment with "Changes requested" goes back to Hermes, which fixes the code and replies on the thread](docs/demo.gif)
+
 - **Diffs of real work.** At the end of every turn Hermes snapshots the git working tree, uncommitted
   changes included. It never touches your index, `HEAD` or branch.
 - **Review the way you review a PR.** Draft comments on any line, then submit them all with a verdict,
