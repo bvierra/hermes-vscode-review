@@ -669,9 +669,16 @@ case_uninstall_stops_the_broker() {
 	TEST_STUBS="$MIGRATE_STUBS"
 	run_install "$repo" --uninstall --profiles default --skip-extension
 	assert_rc_zero
+	# The plugin goes first: a stop before it would leave a loaded plugin
+	# free to start the broker again.
 	assert_order \
-		"env PYTHONPATH=$repo/plugin/vscode-review HERMES_REVIEW_HOME=$MIGRATE_HOME/.hermes/plugin-data/vscode-review HERMES_REVIEW_PORT=47913 $repo/broker/.venv/bin/python -m hermes_review_broker stop" \
-		"plugins disable vscode-review"
+		"plugins disable vscode-review" \
+		"rm -f $MIGRATE_HOME/.hermes/plugins/vscode-review" \
+		"env PYTHONPATH=$repo/plugin/vscode-review HERMES_REVIEW_HOME=$MIGRATE_HOME/.hermes/plugin-data/vscode-review HERMES_REVIEW_PORT=47913 $repo/broker/.venv/bin/python -m hermes_review_broker stop"
+	# A Hermes that is still running keeps the plugin in memory until it is
+	# restarted, so the closing words say to restart it.
+	assert_contains "hermes gateway restart"
+	assert_contains "desktop app"
 	if ! grep -qx -- "-m hermes_review_broker stop PYTHONPATH=$repo/plugin/vscode-review" "$MIGRATE_HOME/stop.log"; then
 		fail "the broker's stop command did not run: $(cat "$MIGRATE_HOME/stop.log" 2>/dev/null)"
 	fi
@@ -712,6 +719,13 @@ case_uninstall_stops_the_broker_with_hermes_python() {
 	if ! grep -qx -- "$HERMESPY_PYTHON -m hermes_review_broker stop PYTHONPATH=$repo/plugin/vscode-review" \
 		"$HERMESPY_HOME/calls.log" 2>/dev/null; then
 		fail "Hermes's python did not run the broker's stop: $(cat "$HERMESPY_HOME/calls.log" 2>/dev/null)"
+	fi
+	# What actually ran, in the order it ran: the disable, then the stop.
+	local disabled stopped
+	disabled="$(grep -n -m1 -- "^hermes plugins disable vscode-review" "$HERMESPY_HOME/calls.log" | cut -d: -f1 || true)"
+	stopped="$(grep -n -m1 -- "-m hermes_review_broker stop" "$HERMESPY_HOME/calls.log" | cut -d: -f1 || true)"
+	if [[ -z $disabled || -z $stopped ]] || ((stopped < disabled)); then
+		fail "the stop did not run after the disable: $(cat "$HERMESPY_HOME/calls.log" 2>/dev/null)"
 	fi
 	pass "$CASE"
 }

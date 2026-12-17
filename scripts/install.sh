@@ -678,7 +678,9 @@ broker_cli_python() {
 # the uninstall asks it to stop. Its CLI finds the broker and its token through
 # the same two variables the plugin passed it. A broker that is not running is
 # fine (the CLI exits 0); one that will not stop is warned about, because
-# nothing else in the uninstall depends on it.
+# nothing else in the uninstall depends on it. It runs after the plugin is
+# disabled and unlinked; a Hermes still running with the plugin loaded can
+# start it again until it is restarted, which the closing message says.
 stop_broker() {
 	printf '\n== broker ==\n'
 	local py
@@ -764,11 +766,16 @@ main() {
 
 	if ((UNINSTALL)); then
 		remove_old_unit
-		stop_broker
+		# The plugin goes before the broker: the broker is stopped only
+		# once no profile has the plugin enabled.
 		uninstall_plugin
+		stop_broker
 		uninstall_extension
 		printf '\nThe broker data directory is left alone: %s\n' "$BROKER_HOME"
 		printf 'It holds broker.db, token and broker.log. Remove it by hand if you want it gone.\n'
+		printf '\nRestart Hermes: run "hermes gateway restart" and restart the Hermes desktop app.\n'
+		printf 'A Hermes that is still running keeps the plugin loaded, and its next review\n'
+		printf 'tool call would start the broker again.\n'
 		return 0
 	fi
 
