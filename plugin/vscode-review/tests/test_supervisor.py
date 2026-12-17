@@ -192,6 +192,23 @@ def health(url: str) -> dict[str, Any]:
         return json.loads(reply.read())
 
 
+def broker_pid(url: str, process: subprocess.Popen[Any] | int) -> int:
+    """The pid ``/v1/health`` reports, checked against the process started.
+
+    The pid is the same on a second asking, so one broker answers. On POSIX
+    it is the started process itself. On Windows a venv's ``python.exe`` is
+    a launcher that runs the real interpreter as its child, so the pid
+    ``Popen`` holds is the launcher's and the broker's own is another one.
+    """
+    pid = health(url)["pid"]
+    assert health(url)["pid"] == pid, "two different brokers answered"
+    assert supervisor.pid_alive(pid)
+    started = process if isinstance(process, int) else process.pid
+    if os.name != "nt":
+        assert pid == started
+    return pid
+
+
 # -- spawning a real broker --------------------------------------------------
 
 
@@ -206,7 +223,7 @@ def test_spawns_a_broker_when_none_is_running(home, brokers):
     assert answer["version"] == supervisor.vendored_version()
     assert (home / "token").read_text().strip()
     [process] = supervisor.spawned()
-    assert answer["pid"] == process.pid
+    assert answer["pid"] == broker_pid(url, process)
     assert process.args == [sys.executable, "-m", "hermes_review_broker", "serve"]
     if os.name != "nt":
         # Its own session, so a Ctrl-C or the end of this process leaves it alone.
@@ -237,7 +254,7 @@ def test_replaces_an_older_broker(home, fake_old, brokers):
     answer = health(old.url)
     assert answer["version"] == supervisor.vendored_version()
     [process] = supervisor.spawned()
-    assert answer["pid"] == process.pid
+    assert answer["pid"] == broker_pid(old.url, process)
 
 
 @pytest.mark.real_supervisor
@@ -330,7 +347,7 @@ def test_two_processes_racing_start_one_broker(home, brokers, tmp_path):
 
     assert [result["reason"] for result in results] == [None, None]
     assert len(started) == 1, f"both processes started a broker: {results}"
-    assert health(url)["pid"] == started[0]
+    broker_pid(url, started[0])
 
 
 @pytest.mark.real_supervisor
@@ -669,6 +686,7 @@ def test_tool_call_restarts_a_stopped_broker_and_retries_once(home, brokers, mon
     tools_module.reset_state()
     monkeypatch.setattr(tools_module, "_CTX", SettingsCtx({"broker_url": url}))
     assert tools_module._token()
+    first_pid = broker_pid(url, first)
     # ...and then it stops.
     kill_pid(first.pid)
     first.wait(timeout=10)
@@ -690,7 +708,7 @@ def test_tool_call_restarts_a_stopped_broker_and_retries_once(home, brokers, mon
     assert len(calls) == 1
     live = [p for p in supervisor.spawned() if p.poll() is None]
     assert len(live) == 1 and live[0].pid != first.pid
-    assert health(url)["pid"] == live[0].pid
+    assert broker_pid(url, live[0]) != first_pid
 
     # Down again, and this time it cannot be brought back: one attempt, no loop.
     kill_pid(live[0].pid)
