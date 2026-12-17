@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import hmac
 import json
+import os
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict
@@ -23,6 +24,7 @@ from typing import Any
 
 from aiohttp import web
 
+from . import __version__
 from .events import DEFAULT_BACKLOG, EventHub
 from .messages import ThreadForMessage, format_review, format_send_now
 from .store import SessionIn, SnapshotIn, Store
@@ -30,8 +32,12 @@ from .store import SessionIn, SnapshotIn, Store
 __all__ = [
     "DEFAULT_RETENTION_DAYS",
     "MAX_WAIT_SECONDS",
+    "HEALTH_PATH",
     "SERVER_OPTIONS",
+    "SERVICE_NAME",
     "make_app",
+    "request_shutdown",
+    "serve",
     "wake",
 ]
 
@@ -44,6 +50,17 @@ __all__ = [
 #: or to a test server — serving the app without them leaves a dropped
 #: connection holding a lease.
 SERVER_OPTIONS: dict[str, Any] = {"handler_cancellation": True}
+
+#: The one route answered without the token: whoever is about to start a
+#: broker has to be able to tell that one is already up, and which version.
+HEALTH_PATH = "/v1/health"
+
+#: What the health check calls this service, so a caller can tell it from
+#: anything else that happens to hold the port.
+SERVICE_NAME = "hermes-review-broker"
+
+#: How long a shutdown waits for in-flight requests before it cuts them off.
+SHUTDOWN_TIMEOUT_SECONDS = 5.0
 
 #: The longest a long-poll may park a request, whatever the client asks for.
 MAX_WAIT_SECONDS = 30.0
@@ -72,6 +89,7 @@ NOW: web.AppKey[Callable[[], float]] = web.AppKey("now")
 WAKEUPS: web.AppKey["Wakeups"] = web.AppKey("wakeups")
 PRESENCE: web.AppKey["Presence"] = web.AppKey("presence")
 SUBMITS: web.AppKey[dict[str, asyncio.Lock]] = web.AppKey("submits")
+SHUTDOWN: web.AppKey[asyncio.Event] = web.AppKey("shutdown")
 
 
 # --------------------------------------------------------------------------
@@ -236,6 +254,11 @@ def _auth(token: str) -> Any:
 
     @web.middleware
     async def middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+        if request.path == HEALTH_PATH:
+            # Exactly this path, never a prefix: it says the service's name,
+            # version and pid, and nothing a caller without the token could
+            # use against it.
+            return await handler(request)
         offered = request.headers.get("Authorization", "").encode("utf-8", "replace")
         if not hmac.compare_digest(offered, expected):
             # An empty body: a wrong token learns nothing from the answer.
@@ -312,6 +335,24 @@ def _review_request(snapshot: Any, repo_root: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 
 routes = web.RouteTableDef()
+
+
+# -- lifecycle ---------------------------------------------------------------
+
+
+@routes.get(HEALTH_PATH)
+async def get_health(request: web.Request) -> web.Response:
+    return web.json_response(
+        {"service": SERVICE_NAME, "version": __version__, "pid": os.getpid()}
+    )
+
+
+@routes.post("/v1/shutdown")
+async def post_shutdown(request: web.Request) -> web.Response:
+    # Not stopped here: `serve` is waiting on the event, and its graceful
+    # shutdown lets this reply finish before the connections are dropped.
+    asyncio.get_running_loop().call_soon(request_shutdown, request.app)
+    return web.json_response({"stopping": True}, status=202)
 
 
 @routes.post("/v1/sessions")
@@ -1407,6 +1448,37 @@ def make_app(
     app[WAKEUPS] = Wakeups()
     app[PRESENCE] = Presence()
     app[SUBMITS] = {}
+    app[SHUTDOWN] = asyncio.Event()
     app.add_routes(routes)
     app.cleanup_ctx.append(_purging(retention_days, purge_interval))
     return app
+
+
+def request_shutdown(app: web.Application) -> None:
+    """Have ``serve`` stop the app it is running."""
+    app[SHUTDOWN].set()
+
+
+async def serve(
+    app: web.Application,
+    host: str,
+    port: int,
+    *,
+    shutdown_timeout: float = SHUTDOWN_TIMEOUT_SECONDS,
+) -> None:
+    """Serve ``app`` until it is asked to stop, then stop cleanly.
+
+    Cleanly means the listening socket closes first, so a health check fails
+    at once; the requests in flight get ``shutdown_timeout`` to finish; the
+    app's cleanup runs; and the store is closed last, once nothing can reach
+    it any more.
+    """
+    runner = web.AppRunner(app, **SERVER_OPTIONS, shutdown_timeout=shutdown_timeout)
+    await runner.setup()
+    try:
+        site = web.TCPSite(runner, host, port)
+        await site.start()
+        await app[SHUTDOWN].wait()
+    finally:
+        await runner.cleanup()
+        app[STORE].close()

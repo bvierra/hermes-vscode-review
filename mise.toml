@@ -33,7 +33,7 @@ description = "Install every dependency: the broker venv and the extension's nod
 depends = ["setup:broker", "setup:extension"]
 
 [tasks."setup:broker"]
-description = "Create broker/.venv with the broker and its dev dependencies"
+description = "Create broker/.venv with the broker's dependencies and its test tools"
 dir = "{{ config_root }}/broker"
 run = "uv sync"
 
@@ -112,7 +112,7 @@ run = """
 mkdir -p "$HERMES_REVIEW_DEV_HOME"
 echo "dev broker: http://127.0.0.1:$HERMES_REVIEW_DEV_PORT  (data: $HERMES_REVIEW_DEV_HOME)"
 HERMES_REVIEW_HOME="$HERMES_REVIEW_DEV_HOME" HERMES_REVIEW_PORT="$HERMES_REVIEW_DEV_PORT" \
-  uv run python -m hermes_review_broker serve
+  PYTHONPATH=../plugin/vscode-review .venv/bin/python -m hermes_review_broker serve
 """
 
 [tasks."broker:restart"]
@@ -134,7 +134,8 @@ run = "journalctl --user -u hermes-review-broker.service -f"
 
 [tasks."broker:token"]
 description = "Print the token the extension connects with"
-run = "broker/.venv/bin/python -m hermes_review_broker token"
+dir = "{{ config_root }}/broker"
+run = "PYTHONPATH=../plugin/vscode-review .venv/bin/python -m hermes_review_broker token"
 
 # --- install ---------------------------------------------------------------
 

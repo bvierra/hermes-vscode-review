@@ -1,4 +1,4 @@
-"""``python -m hermes_review_broker serve | token | install-unit``.
+"""``python -m hermes_review_broker serve | token | stop``.
 
 The broker is a per-user service on the loopback interface. Its whole access
 control is one token file in the data directory, so that directory is created
@@ -9,16 +9,29 @@ rotated behind a running plugin's back.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import contextlib
+import json
 import os
 import secrets
-import sys
+import signal
 import tempfile
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from aiohttp import web
 
 from . import gitread
-from .api import DEFAULT_RETENTION_DAYS, SERVER_OPTIONS, make_app
+from .api import (
+    DEFAULT_RETENTION_DAYS,
+    HEALTH_PATH,
+    SERVICE_NAME,
+    make_app,
+    request_shutdown,
+    serve,
+)
 from .kanban import SubprocessKanbanRunner
 from .router import Router
 from .store import Store
@@ -27,7 +40,6 @@ __all__ = [
     "DEFAULT_PORT",
     "broker_home",
     "ensure_token",
-    "install_unit",
     "main",
     "prepare_home",
 ]
@@ -44,9 +56,8 @@ _HOME_ENV = "HERMES_REVIEW_HOME"
 _PORT_ENV = "HERMES_REVIEW_PORT"
 _RETENTION_ENV = "HERMES_REVIEW_RETENTION_DAYS"
 
-_UNIT_NAME = "hermes-review-broker.service"
-_UNIT_TEMPLATE = Path(__file__).resolve().parent.parent.parent / "systemd" / _UNIT_NAME
-_EXECSTART_PLACEHOLDER = "@EXECSTART@"
+#: How long ``stop`` waits for a broker it asked to stop to go away.
+STOP_WAIT_SECONDS = 5.0
 
 
 def broker_home() -> Path:
@@ -68,8 +79,8 @@ def ensure_token(home: Path) -> str:
     The file is created with its final mode, not chmod-ed into place after the
     fact: there is no window in which the token is on disk world-readable.
 
-    Two services can start at once — a systemd unit and a hand-run `serve`,
-    two units racing after a reboot — and both find no token. Exactly one of
+    Two brokers can start at once — two Hermes processes racing to start
+    one, or one and a hand-run `serve` — and both find no token. Exactly one of
     them may win, and the other has to come away with the winner's token
     rather than a traceback or a second token nobody is listening for. The
     token is written to a file of its own and then linked into place, which
@@ -104,26 +115,6 @@ def _read_token(token_file: Path) -> str | None:
     except FileNotFoundError:
         return None
     return token or None
-
-
-def install_unit(target: Path, python: str) -> Path:
-    """Write the user unit, pointed at ``python`` from this checkout.
-
-    ``systemctl`` is not run: enabling and starting a service is the user's
-    call, not an installer's.
-    """
-    try:
-        template = _UNIT_TEMPLATE.read_text()
-    except FileNotFoundError:
-        # The unit points at a checkout's venv, so it is only ever written
-        # from a checkout. Say which file is missing rather than half-write.
-        raise SystemExit(f"unit template not found: {_UNIT_TEMPLATE}") from None
-    unit = template.replace(
-        _EXECSTART_PLACEHOLDER, f"{python} -m hermes_review_broker serve"
-    )
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(unit)
-    return target
 
 
 def _port(explicit: int | None) -> int:
@@ -171,7 +162,18 @@ def _serve(args: argparse.Namespace) -> int:
     app = build_app(home)
     port = _port(args.port)
     print(f"hermes-review-broker: http://{HOST}:{port} (home {home})", flush=True)
-    web.run_app(app, host=HOST, port=port, print=None, **SERVER_OPTIONS)
+
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            # Windows has no loop signal handlers; Ctrl-C there cancels the
+            # run instead, and `serve` still cleans up on the way out.
+            with contextlib.suppress(NotImplementedError):
+                loop.add_signal_handler(sig, request_shutdown, app)
+        await serve(app, HOST, port)
+
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(run())
     return 0
 
 
@@ -182,12 +184,61 @@ def _token(_args: argparse.Namespace) -> int:
     return 0
 
 
-def _install_unit(_args: argparse.Namespace) -> int:
-    target = Path("~/.config/systemd/user").expanduser() / _UNIT_NAME
-    install_unit(target, python=sys.executable)
-    print(f"wrote {target}")
-    print("enable it yourself: systemctl --user enable --now hermes-review-broker")
-    return 0
+def _health(base: str) -> dict | int | None:
+    """What the health check says: its JSON, the HTTP status of a refusal,
+    or None when nothing answers at all."""
+    try:
+        with urllib.request.urlopen(base + HEALTH_PATH, timeout=2) as resp:
+            body = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    except (OSError, ValueError):
+        return None
+    return body if isinstance(body, dict) else 0
+
+
+def _stop(args: argparse.Namespace) -> int:
+    port = _port(args.port)
+    base = f"http://{HOST}:{port}"
+    health = _health(base)
+    if health is None:
+        print(f"hermes-review-broker: not running on port {port}")
+        return 0
+    if not isinstance(health, dict) or health.get("service") != SERVICE_NAME:
+        print(
+            f"hermes-review-broker: port {port} is answered by something that "
+            "is not a broker this command can stop"
+        )
+        return 1
+
+    token = _read_token(broker_home() / "token")
+    if token is None:
+        print(f"hermes-review-broker: no token in {broker_home()}; cannot stop it")
+        return 1
+    request = urllib.request.Request(
+        base + "/v1/shutdown",
+        method="POST",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5):
+            pass
+    except urllib.error.HTTPError as exc:
+        print(f"hermes-review-broker: the broker refused to stop (HTTP {exc.code})")
+        return 1
+    except OSError:
+        # It may have gone between the health check and the request; the
+        # wait below is what decides.
+        pass
+
+    deadline = time.monotonic() + STOP_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        if _health(base) is None:
+            print(f"hermes-review-broker: stopped (pid {health.get('pid')})")
+            return 0
+        time.sleep(0.1)
+    print(f"hermes-review-broker: still running after {STOP_WAIT_SECONDS:g}s")
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -204,8 +255,9 @@ def main(argv: list[str] | None = None) -> int:
             "                                retention off. A session holding an\n"
             "                                unsent draft comment is always kept.\n"
             "\n"
-            "  A broker started by the systemd unit reads these from the unit,\n"
-            "  not from the shell you type in.\n"
+            "  stop reads HERMES_REVIEW_HOME and HERMES_REVIEW_PORT too, to find\n"
+            "  the broker and its token. A broker the Hermes plugin started\n"
+            "  read them from the Hermes process that started it.\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -219,9 +271,11 @@ def main(argv: list[str] | None = None) -> int:
         "token", help="print the token the extension connects with"
     ).set_defaults(func=_token)
 
-    commands.add_parser(
-        "install-unit", help="write the systemd user unit (does not start it)"
-    ).set_defaults(func=_install_unit)
+    stop = commands.add_parser(
+        "stop", help="ask a running broker to stop; succeeds if none is running"
+    )
+    stop.add_argument("--port", type=int, default=None)
+    stop.set_defaults(func=_stop)
 
     args = parser.parse_args(argv)
     return int(args.func(args))

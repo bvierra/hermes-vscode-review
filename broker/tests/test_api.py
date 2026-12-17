@@ -22,7 +22,7 @@ import pytest
 from conftest import make_session, make_snapshot
 
 from hermes_review_broker import gitread
-from hermes_review_broker.__main__ import ensure_token, install_unit, prepare_home
+from hermes_review_broker.__main__ import ensure_token, prepare_home
 from hermes_review_broker.api import SERVER_OPTIONS, make_app, wake
 from hermes_review_broker.router import Router
 from hermes_review_broker.store import SessionIn
@@ -546,17 +546,6 @@ def test_two_starts_racing_for_the_token_agree_on_one(tmp_path, monkeypatch):
     assert (home / "token").read_text().strip() == got[0]
     assert stat.S_IMODE((home / "token").stat().st_mode) & 0o777 == 0o600
     assert sorted(p.name for p in home.iterdir()) == ["token"]
-
-
-def test_install_unit_points_at_this_checkout(tmp_path):
-    unit = tmp_path / "hermes-review-broker.service"
-    written = install_unit(unit, python="/x/.venv/bin/python")
-
-    assert written == unit
-    text = unit.read_text()
-    assert "ExecStart=/x/.venv/bin/python -m hermes_review_broker serve" in text
-    assert "RestartSec=90" in text
-    assert "@" not in text  # no placeholder survived
 
 
 async def test_snapshot_without_a_tree_400(client):
