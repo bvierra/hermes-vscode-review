@@ -266,6 +266,6 @@
   },
   "allowScripts": {
     "esbuild": true,
-    "@vscode/vsce-sign": false
+    "@vscode/vsce-sign": true
   }
 }
