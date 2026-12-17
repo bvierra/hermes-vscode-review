@@ -199,6 +199,74 @@ export function liveFileUnc(
   return sample === undefined ? null : wslToUnc(sample.fsPath, full);
 }
 
+/** Where the live file behind a snapshot path is opened from. */
+export type LiveFileTarget =
+  | { readonly kind: "unc"; readonly path: string }
+  | { readonly kind: "local"; readonly path: string };
+
+/**
+ * A snapshot's file path, as the `/`-joined relative path it must be.
+ *
+ * Empty, absolute (`/x`, `\x`, `C:/x`) and climbing (`..`, `.`) paths are
+ * refused: none of them is a file inside the repo the snapshot named.
+ */
+function relativeRepoFile(path: string): string | null {
+  if (path === "" || /^[\\/]/.test(path) || /^[A-Za-z]:/.test(path)) {
+    return null;
+  }
+  const segments = path.split(/[\\/]/).filter((segment) => segment !== "");
+  if (
+    segments.length === 0 ||
+    segments.some((segment) => segment === "." || segment === "..")
+  ) {
+    return null;
+  }
+  return segments.join("/");
+}
+
+/**
+ * The real file behind a snapshot's path, from wherever this window reaches it.
+ *
+ * A folder that holds the repo decides: a WSL share opens it over UNC (as
+ * {@link liveFileUnc} does), a local folder opens `<repoRoot>/<path>`
+ * directly. With no holder, a WSL share still reaches any WSL path, and a
+ * local folder reaches a repo on the same kind of path (drive or POSIX) —
+ * the user asked for this file by name.
+ */
+export function liveFileTarget(
+  folders: readonly UriLike[],
+  repoRoot: string,
+  path: string,
+): LiveFileTarget | null {
+  const relative = relativeRepoFile(path);
+  const root = normalizeRepoPath(repoRoot);
+  if (relative === null || root === "") {
+    return null;
+  }
+  const local = { kind: "local", path: `${root.replace(/\/$/, "")}/${relative}` } as const;
+  const holder = folders.find((folder) => {
+    const repo = repoPathFor(folder);
+    return repo !== null && pathContains(repo, local.path);
+  });
+  if (holder !== undefined && wslPathFor(holder) === null) {
+    return local;
+  }
+  const unc = liveFileUnc(folders, repoRoot, relative);
+  if (unc !== null) {
+    return { kind: "unc", path: unc };
+  }
+  const isDrive = (p: string) => DRIVE_RE.test(p);
+  const sameKind = folders.some((folder) => {
+    const repo = repoPathFor(folder);
+    return (
+      wslPathFor(folder) === null &&
+      repo !== null &&
+      isDrive(repo) === isDrive(root)
+    );
+  });
+  return sameKind ? local : null;
+}
+
 /** `\\wsl.localhost\<distro>\home\<user>\...` split into its two names. */
 export function wslHomeFor(uncPath: string): WslHome | null {
   const parts = parseUnc(uncPath);

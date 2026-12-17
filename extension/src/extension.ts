@@ -23,7 +23,7 @@ import {
   type OpenDeps,
   type SeenStore,
 } from "./opener";
-import { liveFileUnc, repoPathFor } from "./paths";
+import { liveFileTarget, repoPathFor } from "./paths";
 import { SnapshotContentProvider } from "./snapfs";
 import {
   diffFor,
@@ -496,25 +496,27 @@ async function openLiveFile(
     );
     return;
   }
-  const unc = liveFileUnc(
+  const file = liveFileTarget(
     (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri),
     live.repoRoot,
     live.path,
   );
-  if (unc === null) {
+  if (file === null) {
     vscode.window.showInformationMessage(
-      `Hermes Review: no WSL folder is open to reach ${live.repoRoot}/${live.path}.`,
+      `Hermes Review: no open folder can reach ${live.repoRoot}/${live.path}.`,
     );
     return;
   }
   try {
+    // A UNC path and a local path both go through Uri.file: the first is a
+    // Windows share, the second this machine's own filesystem.
     const document = await vscode.workspace.openTextDocument(
-      vscode.Uri.file(unc),
+      vscode.Uri.file(file.path),
     );
     await vscode.window.showTextDocument(document, { preview: false });
   } catch (error) {
     vscode.window.showErrorMessage(
-      `Hermes Review: could not open ${unc}: ${messageOf(error)}`,
+      `Hermes Review: could not open ${file.path}: ${messageOf(error)}`,
     );
   }
 }

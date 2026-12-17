@@ -1,6 +1,75 @@
 import { describe, expect, it } from "vitest";
 
-import { normalizeRepoPath, pathContains, repoPathFor } from "../src/paths";
+import {
+  liveFileTarget,
+  normalizeRepoPath,
+  pathContains,
+  repoPathFor,
+} from "../src/paths";
+
+describe("liveFileTarget", () => {
+  const unc = { fsPath: "\\\\wsl.localhost\\Arch\\home\\b\\p\\thing" };
+
+  it("opens a file under a local POSIX folder by its own path", () => {
+    expect(
+      liveFileTarget([{ fsPath: "/Users/u/p/repo" }], "/Users/u/p/repo", "src/a.ts"),
+    ).toEqual({ kind: "local", path: "/Users/u/p/repo/src/a.ts" });
+  });
+
+  it("opens a file under a native Windows folder by its own path", () => {
+    expect(
+      liveFileTarget([{ fsPath: "c:\\Users\\u\\repo" }], "C:/Users/u/repo", "src/a.ts"),
+    ).toEqual({ kind: "local", path: "C:/Users/u/repo/src/a.ts" });
+  });
+
+  it("reaches a local repo this window does not hold on the same kind of path", () => {
+    expect(
+      liveFileTarget([{ fsPath: "/home/u/x" }], "/home/u/other", "a.ts"),
+    ).toEqual({ kind: "local", path: "/home/u/other/a.ts" });
+  });
+
+  it("keeps a WSL share's UNC path, as before", () => {
+    expect(liveFileTarget([unc], "/home/b/p/thing", "src/a.ts")).toEqual({
+      kind: "unc",
+      path: "\\\\wsl.localhost\\Arch\\home\\b\\p\\thing\\src\\a.ts",
+    });
+    expect(
+      liveFileTarget([{ fsPath: "C:\\code" }, unc], "/home/b/p/other", "a.ts"),
+    ).toEqual({
+      kind: "unc",
+      path: "\\\\wsl.localhost\\Arch\\home\\b\\p\\other\\a.ts",
+    });
+  });
+
+  it("lets the folder that holds the repo decide over any WSL share", () => {
+    expect(
+      liveFileTarget([unc, { fsPath: "/home/u/repo" }], "/home/u/repo", "a.ts"),
+    ).toEqual({ kind: "local", path: "/home/u/repo/a.ts" });
+  });
+
+  it("has nowhere to go when no folder can reach the repo", () => {
+    expect(liveFileTarget([{ fsPath: "C:\\code" }], "/home/b/p/t", "a.ts")).toBeNull();
+    expect(liveFileTarget([], "/home/b/p/t", "a.ts")).toBeNull();
+  });
+
+  it("refuses a path that climbs, is absolute or is empty", () => {
+    const local = [{ fsPath: "/Users/u/p/repo" }];
+    const refused = [
+      "../../etc/passwd",
+      "src/../../x",
+      "src\\..\\..\\x",
+      "./a.ts",
+      "/etc/passwd",
+      "\\etc\\passwd",
+      "C:/Windows/x",
+      "",
+    ];
+    for (const path of refused) {
+      expect(liveFileTarget(local, "/Users/u/p/repo", path)).toBeNull();
+      expect(liveFileTarget([unc], "/home/b/p/thing", path)).toBeNull();
+    }
+  });
+});
 
 describe("repoPathFor", () => {
   const cases: [string, string, string][] = [
