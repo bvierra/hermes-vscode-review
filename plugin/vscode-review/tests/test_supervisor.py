@@ -44,6 +44,13 @@ def free_port() -> int:
 
 def kill_pid(pid: int) -> None:
     """Stop one broker by pid and wait for it to be gone."""
+    if os.name == "nt":
+        # No signals and no kill(pid, 0) probe there (signal 0 would terminate
+        # it too): taskkill ends it, and the caller's wait() reaps it.
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, check=False
+        )
+        return
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:

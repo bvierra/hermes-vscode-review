@@ -67,9 +67,17 @@ def broker_home() -> Path:
 
 
 def prepare_home(home: Path) -> Path:
-    """Create the data directory, readable by nobody else."""
+    """Create the data directory, readable by nobody else.
+
+    On Windows a mode only toggles the read-only flag and access is governed
+    by the profile directory's ACL, so a refused chmod there is not fatal.
+    """
     home.mkdir(parents=True, exist_ok=True)
-    home.chmod(0o700)
+    try:
+        home.chmod(0o700)
+    except OSError:
+        if os.name != "nt":
+            raise
     return home
 
 

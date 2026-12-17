@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -43,7 +44,7 @@ def repo(tmp_path, monkeypatch) -> TempRepo:
     # Neutralise the developer's global and system git config for the fixture
     # and for the code under test: an inherited core.autocrlf, excludesFile or
     # init.templateDir would otherwise change the staged blobs and the hunks.
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     root = tmp_path / "repo"
     root.mkdir()

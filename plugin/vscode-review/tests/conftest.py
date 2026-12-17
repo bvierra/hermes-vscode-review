@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import os
 import re
 import socket
 import sys
@@ -27,7 +28,16 @@ import pytest
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 PACKAGE = "vscode_review"
-SUBMODULES = ("background", "client", "delivery", "session", "snapshot", "supervisor", "tools")
+SUBMODULES = (
+    "background",
+    "client",
+    "delivery",
+    "procutil",
+    "session",
+    "snapshot",
+    "supervisor",
+    "tools",
+)
 
 
 def _load_plugin_package() -> None:
@@ -82,7 +92,7 @@ def no_broker_supervision(request, monkeypatch):
 @pytest.fixture(autouse=True)
 def isolated_git_config(monkeypatch):
     """The user's ~/.gitconfig (signing, hooks, aliases) must not reach a test repo."""
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 

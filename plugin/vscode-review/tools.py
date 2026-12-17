@@ -28,6 +28,7 @@ import time
 from typing import Any
 
 from . import client as client_module
+from . import procutil
 from . import snapshot as snapshot_module
 from . import supervisor
 from .background import SessionWorker
@@ -55,6 +56,17 @@ DEFAULT_BROKER_URL = "http://127.0.0.1:47913"
 WINDOWS_CODE_GLOBS = (
     "/mnt/c/Users/*/AppData/Local/Programs/Microsoft VS Code/bin/code",
     "/mnt/c/Program Files/Microsoft VS Code/bin/code",
+)
+#: Native Windows: the launcher under ``%LOCALAPPDATA%`` (the per-user
+#: installer's default), then under ``%ProgramFiles%`` (the system installer).
+WINDOWS_NATIVE_CODE_PATHS = (
+    ("LOCALAPPDATA", ("Programs", "Microsoft VS Code", "bin", "code.cmd")),
+    ("ProgramFiles", ("Microsoft VS Code", "bin", "code.cmd")),
+)
+#: macOS: the app bundle in /Applications, then in the user's ~/Applications.
+MACOS_CODE_PATHS = (
+    "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+    "~/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
 )
 THREAD_STATUSES = ("open", "resolved", "outdated", "all")
 
@@ -338,15 +350,33 @@ def code_path() -> str:
 def find_code() -> str:
     """The VS Code launcher, when ``code_path`` is not set.
 
-    On WSL the Windows install is preferred to anything on PATH: inside a
-    Remote-WSL terminal, ``code`` on PATH is the remote shim, which would open
-    the repository in that remote window rather than the editor in front of
-    the user. A per-user install comes first, then a machine-wide one.
+    The usual install locations come first, then ``code`` on PATH. A per-user
+    install comes before a machine-wide one everywhere.
+
+    - Windows: ``code.cmd`` under ``%LOCALAPPDATA%``, then ``%ProgramFiles%``.
+    - macOS: the app bundle in /Applications, then in ~/Applications.
+    - Linux: the Windows install seen from WSL under /mnt/c. It is preferred
+      to anything on PATH: inside a Remote-WSL terminal, ``code`` on PATH is
+      the remote shim, which would open the repository in that remote window
+      rather than the editor in front of the user.
     """
-    for pattern in WINDOWS_CODE_GLOBS:
-        for candidate in sorted(glob.glob(pattern)):
-            if os.access(candidate, os.X_OK):
+    if procutil.is_windows():
+        for env_name, parts in WINDOWS_NATIVE_CODE_PATHS:
+            root = os.environ.get(env_name)
+            if root:
+                candidate = os.path.join(root, *parts)
+                if os.path.isfile(candidate):
+                    return candidate
+    elif procutil.is_macos():
+        for raw in MACOS_CODE_PATHS:
+            candidate = os.path.expanduser(raw)
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate
+    else:
+        for pattern in WINDOWS_CODE_GLOBS:
+            for candidate in sorted(glob.glob(pattern)):
+                if os.access(candidate, os.X_OK):
+                    return candidate
     return shutil.which("code") or "code"
 
 
@@ -1282,7 +1312,7 @@ def _open_editor(root: str) -> str | None:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            start_new_session=True,
+            **procutil.own_group_kwargs(),
         )
     except OSError as exc:
         log.warning("vscode-review could not launch VS Code: %s", exc)

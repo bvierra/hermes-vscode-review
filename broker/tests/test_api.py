@@ -11,10 +11,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import os
 import secrets
 import stat
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import aiohttp
@@ -494,8 +496,10 @@ def test_token_file_mode_0600(tmp_path):
     token = ensure_token(home)
 
     token_file = home / "token"
-    assert stat.S_IMODE(token_file.stat().st_mode) & 0o777 == 0o600
-    assert stat.S_IMODE(home.stat().st_mode) & 0o777 == 0o700
+    if os.name != "nt":
+        # Windows reports no POSIX modes; its profile directory's ACL is the guard.
+        assert stat.S_IMODE(token_file.stat().st_mode) & 0o777 == 0o600
+        assert stat.S_IMODE(home.stat().st_mode) & 0o777 == 0o700
     assert len(token) == 64
     bytes.fromhex(token)  # 32 random bytes, hex encoded
     assert token_file.read_text().strip() == token
@@ -544,8 +548,33 @@ def test_two_starts_racing_for_the_token_agree_on_one(tmp_path, monkeypatch):
     assert len(got) == 2
     assert got[0] == got[1]
     assert (home / "token").read_text().strip() == got[0]
-    assert stat.S_IMODE((home / "token").stat().st_mode) & 0o777 == 0o600
+    if os.name != "nt":
+        # Windows reports no POSIX modes; its profile directory's ACL is the guard.
+        assert stat.S_IMODE((home / "token").stat().st_mode) & 0o777 == 0o600
     assert sorted(p.name for p in home.iterdir()) == ["token"]
+
+
+def _refuse_chmod(self: Path, mode: int, **kwargs: Any) -> None:
+    raise PermissionError(f"chmod {oct(mode)} refused")
+
+
+def test_prepare_home_survives_a_refused_chmod_on_windows(tmp_path, monkeypatch):
+    home = tmp_path / "vscode-review"
+    monkeypatch.setattr(Path, "chmod", _refuse_chmod)
+    monkeypatch.setattr(os, "name", "nt")
+
+    assert prepare_home(home) == home
+
+    assert home.is_dir()
+
+
+def test_prepare_home_refused_chmod_on_posix_is_an_error(tmp_path, monkeypatch):
+    home = tmp_path / "vscode-review"
+    monkeypatch.setattr(Path, "chmod", _refuse_chmod)
+    monkeypatch.setattr(os, "name", "posix")
+
+    with pytest.raises(PermissionError):
+        prepare_home(home)
 
 
 async def test_snapshot_without_a_tree_400(client):

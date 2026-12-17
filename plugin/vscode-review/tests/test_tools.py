@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+import procutil
 import tools as tools_module
 import vscode_review
 from snapshot import FileChange, SnapshotResult
@@ -864,8 +865,15 @@ def test_a_result_that_is_not_text_keeps_the_review_boxed(plugin):
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="the fake launchers are extensionless, which shutil.which on Windows does not find",
+)
 def test_find_code_prefers_a_windows_install_to_path(tmp_path, monkeypatch):
     """No user's path is baked in: the launcher is looked for, Windows first."""
+    # The /mnt/c lookup is the Linux (WSL) branch; pin it on every CI runner.
+    monkeypatch.setattr(procutil, "is_windows", lambda: False)
+    monkeypatch.setattr(procutil, "is_macos", lambda: False)
     user = tmp_path / "Users" / "someone" / "bin" / "code"
     user.parent.mkdir(parents=True)
     user.write_text("#!/bin/sh\n")
@@ -902,7 +910,10 @@ def test_review_request_launches_code_with_repo_root(plugin, repo, fake_broker, 
     assert isinstance(answer["snapshot_seq"], int)
     argv, kwargs = launches[0]
     assert argv == [CODE_PATH, str(repo)]
-    assert kwargs["start_new_session"] is True
+    # Its own session (POSIX) or process group (Windows): a Ctrl-C in Hermes's
+    # terminal must not close the editor.
+    for key, value in procutil.own_group_kwargs().items():
+        assert kwargs[key] == value
     # The editor outlives the turn, so it must hold none of Hermes's streams:
     # anything it wrote would land in the middle of the session's own output.
     assert kwargs["stdin"] is subprocess.DEVNULL

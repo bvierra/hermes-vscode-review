@@ -20,7 +20,7 @@ NUMBERED = "".join(f"line {n}\n" for n in range(1, 21))
 
 
 def test_test_repo_ignores_the_developer_git_config(repo):
-    assert os.environ.get("GIT_CONFIG_GLOBAL") == "/dev/null"
+    assert os.environ.get("GIT_CONFIG_GLOBAL") == os.devnull
     assert os.environ.get("GIT_CONFIG_NOSYSTEM") == "1"
 
     # A name a personal ignore rule would exclude still reaches the tree.

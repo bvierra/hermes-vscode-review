@@ -27,9 +27,12 @@ config_schema:
     label: Path to the VS Code CLI
     description: >
       The `code` launcher used to open the repository when a review is
-      requested. Empty finds it: on WSL the Windows VS Code install under
-      /mnt/c (per-user, then machine-wide), so the diff opens in the editor
-      you are actually sitting in front of; otherwise `code` on PATH.
+      requested. Empty finds it, a per-user install before a machine-wide
+      one: on Windows `code.cmd` under %LOCALAPPDATA%\Programs\Microsoft VS
+      Code\bin, then %ProgramFiles%\Microsoft VS Code\bin; on macOS the app
+      bundle in /Applications, then ~/Applications; on Linux/WSL the Windows
+      VS Code install under /mnt/c, so the diff opens in the editor you are
+      actually sitting in front of. Otherwise `code` on PATH.
   broker_url:
     type: string
     default: "http://127.0.0.1:47913"

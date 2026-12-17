@@ -362,21 +362,21 @@ def test_user_hooks_do_not_run(tmp_path):
 
 
 def _alive_with(needle):
-    """PIDs whose command line mentions ``needle``. /proc only, never pkill."""
-    found = []
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit():
-            continue
-        try:
-            with open(f"/proc/{entry}/cmdline", "rb") as fh:
-                cmdline = fh.read().decode("utf-8", "replace")
-        except OSError:
-            continue
-        if needle in cmdline:
-            found.append(entry)
-    return found
+    """PIDs whose command line mentions ``needle``. Read-only ``ps``, never pkill.
+
+    ``ps -A -o pid=,args=`` reads the same on Linux and macOS (macOS has no
+    /proc). Our own ``ps`` never matches: the needle is not in its argv.
+    """
+    listing = subprocess.run(
+        ["ps", "-A", "-o", "pid=,args="], capture_output=True, text=True, check=True
+    ).stdout
+    return [line.split(None, 1)[0] for line in listing.splitlines() if needle in line]
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows has no process-group kill: only git itself is killed, a filter grandchild survives",
+)
 def test_slow_git_is_killed_with_its_children(tmp_path, monkeypatch):
     repo = seeded_repo(tmp_path)
     scratch = tmp_path / "scratch"

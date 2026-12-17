@@ -12,11 +12,12 @@ from __future__ import annotations
 import logging
 import os
 import re
-import signal
 import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
+
+from . import procutil
 
 log = logging.getLogger(__name__)
 
@@ -84,14 +85,9 @@ def _kill_group(proc: subprocess.Popen) -> None:
     A clean/smudge filter (git-lfs is the common one) is a grandchild: killing
     only the direct child leaves it running forever. The child was started in
     its own session, so the group id is its pid and nothing else is in it.
+    Windows has no group kill, so there only git itself is killed.
     """
-    try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    except OSError:
-        try:
-            proc.kill()
-        except OSError:
-            pass
+    procutil.kill_group(proc)
 
 
 def _run(
@@ -105,17 +101,18 @@ def _run(
 ) -> subprocess.CompletedProcess:
     """Run one git command in ``repo``. No shell, argv only.
 
-    ``core.hooksPath`` is pointed at ``/dev/null`` so none of the user's hooks
-    run: a snapshot fires ``post-index-change`` three times and
-    ``reference-transaction`` once per turn otherwise, and a hook that rejects
-    or stalls would take the snapshot with it.
+    ``core.hooksPath`` is pointed at the null device (``/dev/null``, ``NUL``
+    on Windows) so none of the user's hooks run: a snapshot fires
+    ``post-index-change`` three times and ``reference-transaction`` once per
+    turn otherwise, and a hook that rejects or stalls would take the snapshot
+    with it.
     """
     full_env = None
     if env:
         full_env = dict(os.environ)
         full_env.update(env)
     proc = subprocess.Popen(
-        ["git", "-C", repo, "-c", "core.hooksPath=/dev/null", *args],
+        ["git", "-C", repo, "-c", f"core.hooksPath={procutil.null_device()}", *args],
         # Never inherited: a filter or a credential helper that asks a
         # question would be answered with whatever the user is typing to
         # Hermes, and would wait for it.
@@ -124,7 +121,7 @@ def _run(
         stderr=subprocess.PIPE,
         text=True,
         env=full_env,
-        start_new_session=True,
+        **procutil.own_group_kwargs(),
     )
     try:
         out, err = proc.communicate(input=stdin_text, timeout=timeout)
@@ -220,8 +217,17 @@ def effective_base(
 
 
 def _empty_tree(repo: str, timeout: float | None) -> str:
-    """The empty tree object id, asked of git so the hash algorithm matches."""
-    out = _run(repo, ["hash-object", "-t", "tree", "/dev/null"], timeout=timeout)
+    """The empty tree object id, asked of git so the hash algorithm matches.
+
+    The empty content comes from stdin rather than a device path, which is
+    spelled differently on every platform.
+    """
+    out = _run(
+        repo,
+        ["hash-object", "-t", "tree", "--stdin"],
+        timeout=timeout,
+        stdin_text="",
+    )
     return out.stdout.strip()
 
 
