@@ -27,6 +27,7 @@ that cannot start is not restarted on every turn.
 
 from __future__ import annotations
 
+import atexit
 import importlib.util
 import json
 import logging
@@ -207,11 +208,63 @@ def read_token(home: Path) -> str | None:
 # -- the spawn lock ----------------------------------------------------------
 
 
+#: Spawn locks this process holds, let go of at exit if still held then.
+_HELD: set[Path] = set()
+
+
+def pid_alive(pid: int) -> bool:
+    """Whether a process with this pid exists. True when that cannot be told."""
+    if pid <= 0:
+        return True
+    if os.name == "nt":
+        return _windows_pid_alive(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # it exists, but belongs to someone else
+    return True
+
+
+def _windows_pid_alive(pid: int) -> bool:  # pragma: no cover - Windows only
+    # os.kill(pid, 0) would terminate it there: ask OpenProcess instead.
+    try:
+        import ctypes
+
+        kernel32 = getattr(ctypes, "windll").kernel32  # only defined on Windows
+        query_limited_information = 0x1000
+        error_invalid_parameter = 87
+        still_active = 259
+        handle = kernel32.OpenProcess(query_limited_information, False, pid)
+        if not handle:
+            return kernel32.GetLastError() != error_invalid_parameter
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return True
+
+
+def _lock_owner(text: str) -> int:
+    """The pid a lock file names; 0 when it names none."""
+    try:
+        return int(text.split()[0])
+    except (IndexError, ValueError):
+        return 0
+
+
 def acquire_lock(home: Path, now: float | None = None) -> bool:
     """Take ``<home>/spawn.lock``; False when a live holder has it.
 
-    A lock older than ``STALE_LOCK_SECONDS`` is taken over: its holder died
-    between taking it and letting go, and would otherwise block every start.
+    A lock whose recorded pid is not running is taken over at once. A lock
+    older than ``STALE_LOCK_SECONDS`` is taken over too, as a backstop for a
+    pid that cannot be read or was reused: its holder died between taking it
+    and letting go, and would otherwise block every start.
     """
     path = home / "spawn.lock"
     for _ in range(2):
@@ -221,29 +274,59 @@ def acquire_lock(home: Path, now: float | None = None) -> bool:
             current = time.time() if now is None else now
             try:
                 age = current - path.stat().st_mtime
+                seen = path.read_text(encoding="utf-8")
             except FileNotFoundError:
                 continue  # its holder just let go: try again
-            if age <= STALE_LOCK_SECONDS:
+            owner = _lock_owner(seen)
+            if owner and not pid_alive(owner):
+                log.info("vscode-review takes over the spawn lock of exited pid %d", owner)
+            elif age > STALE_LOCK_SECONDS:
+                log.info("vscode-review takes over a stale broker spawn lock (%.0fs old)", age)
+            else:
                 return False
-            log.info("vscode-review takes over a stale broker spawn lock (%.0fs old)", age)
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+            _remove_if_unchanged(path, seen)
             continue
         try:
             os.write(fd, f"{os.getpid()} {time.time():.3f}\n".encode())
         finally:
             os.close(fd)
+        _HELD.add(home)
         return True
     return False
 
 
-def release_lock(home: Path) -> None:
+def _remove_if_unchanged(path: Path, seen: str) -> None:
+    """Remove the lock only if it still says what was judged stale.
+
+    Narrows the window in which a process removes a lock that another one
+    took over a moment earlier.
+    """
     try:
-        (home / "spawn.lock").unlink()
+        if path.read_text(encoding="utf-8") == seen:
+            path.unlink()
     except FileNotFoundError:
         pass
+
+
+def release_lock(home: Path) -> None:
+    """Remove ``<home>/spawn.lock`` if this process still holds it."""
+    _HELD.discard(home)
+    path = home / "spawn.lock"
+    try:
+        if _lock_owner(path.read_text(encoding="utf-8")) == os.getpid():
+            path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+@atexit.register
+def _release_held_locks() -> None:
+    # A daemon thread cut off at interpreter exit never reaches its finally.
+    for home in list(_HELD):
+        try:
+            release_lock(home)
+        except OSError:
+            pass
 
 
 # -- spawning ----------------------------------------------------------------

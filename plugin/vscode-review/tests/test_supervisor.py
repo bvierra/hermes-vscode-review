@@ -334,12 +334,86 @@ def test_stale_spawn_lock_is_taken_over(home, brokers):
     assert not lock.exists()
 
 
+def dead_pid() -> int:
+    """The pid of a child that has exited and been reaped."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait(timeout=30)
+    return child.pid
+
+
+def test_a_lock_from_a_dead_pid_is_taken_over_at_once(home):
+    """A holder that died a second ago is not waited out for 30 s."""
+    home.mkdir()
+    lock = home / "spawn.lock"
+    lock.write_text(f"{dead_pid()} {time.time():.3f}\n")
+
+    assert supervisor.acquire_lock(home)
+    assert lock.read_text().split()[0] == str(os.getpid())
+    supervisor.release_lock(home)
+    assert not lock.exists()
+
+
+def test_a_fresh_lock_from_a_live_pid_is_respected(home):
+    home.mkdir()
+    lock = home / "spawn.lock"
+    lock.write_text(f"{os.getppid()} {time.time():.3f}\n")
+
+    assert not supervisor.acquire_lock(home)
+    assert lock.read_text().split()[0] == str(os.getppid())
+
+
+def test_release_never_removes_another_holders_lock(home):
+    """Ours was taken over (or never ours): the current holder keeps it."""
+    home.mkdir()
+    lock = home / "spawn.lock"
+    other = f"{os.getppid()} {time.time():.3f}\n"
+    lock.write_text(other)
+
+    supervisor.release_lock(home)
+
+    assert lock.read_text() == other
+
+
+HOLDER = """
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("supervisor_copy", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+assert module.acquire_lock(Path(sys.argv[2]))
+assert (Path(sys.argv[2]) / "spawn.lock").exists()
+print("held")
+"""
+
+
+def test_the_lock_is_released_at_exit(home, tmp_path):
+    """A process that ends while holding the lock lets go of it."""
+    home.mkdir()
+    script = tmp_path / "holder.py"
+    script.write_text(HOLDER)
+    env = dict(os.environ)
+    env.pop("PYTHONPATH", None)
+
+    done = subprocess.run(
+        [sys.executable, str(script), supervisor.__file__, str(home)],
+        capture_output=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stderr.decode()
+    assert done.stdout.decode().strip() == "held"
+    assert not (home / "spawn.lock").exists()
+
+
 @pytest.mark.real_supervisor
 def test_a_fresh_spawn_lock_is_respected(home, no_spawn):
     """Someone else is starting it right now: wait for theirs, start none."""
     url = f"http://127.0.0.1:{free_port()}"
     home.mkdir()
-    (home / "spawn.lock").write_text(f"999999 {time.time():.3f}\n")
+    # A live pid: a lock whose holder is gone is not respected.
+    (home / "spawn.lock").write_text(f"{os.getppid()} {time.time():.3f}\n")
 
     reason = supervisor.ensure_broker(1.0, url=url, home=home)
 
