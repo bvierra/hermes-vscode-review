@@ -109,15 +109,16 @@ Then:
 
 | Setup | How VS Code finds the repo and the token | Verified |
 |---|---|---|
-| **Hermes in WSL, Windows VS Code** | Repos open as `\\wsl.localhost\<distro>\...` folders; the token is read through the same UNC path. The installer installs the extension into Windows VS Code from WSL. | Unit tests in CI (Ubuntu), and the full end-to-end loop run by hand. |
-| **VS Code Remote-WSL** | The extension runs in WSL, next to Hermes; plain Linux paths. | Unit tests in CI. Not run end to end. |
-| **Linux** | Same machine, plain paths. | Unit tests in CI (Ubuntu). Not run end to end. |
-| **macOS** | Same machine, plain paths. No systemd: the installer skips the old-service step with a note. | Unit tests in CI (macOS). Not run end to end. |
-| **Windows (native)** | Same machine, drive-letter paths, compared case-insensitively. | Unit tests in CI (Windows). Not run end to end. |
+| **Hermes in WSL, Windows VS Code** | Repos open as `\\wsl.localhost\<distro>\...` folders; the token is read through the same UNC path. The installer installs the extension into Windows VS Code from WSL. | Tests in CI. The full loop run by hand, so far with the earlier separately-installed broker. |
+| **VS Code Remote-WSL** | The extension runs in WSL, next to Hermes; plain Linux paths. | Tests in CI. Not run end to end. |
+| **Linux** | Same machine, plain paths. | Tests in CI (Ubuntu). Not run end to end. |
+| **macOS** | Same machine, plain paths. No systemd: the installer skips the old-service step with a note. | Tests in CI (macOS). Not run end to end. |
+| **Windows (native)** | Same machine, drive-letter paths, compared case-insensitively. | Tests in CI (Windows), and the broker and plugin suites run natively on Windows with Hermes's own Python. Not run end to end. |
 
-CI (`.github/workflows/ci.yml`) runs the broker, plugin and extension tests on Ubuntu, macOS and
-Windows, and the installer tests and shellcheck on Ubuntu. The only end-to-end run with a real Hermes
-and a real VS Code so far is Hermes in WSL with Windows VS Code. `scripts/install.sh` is bash; on
+CI (`.github/workflows/ci.yml`) runs the broker and plugin tests on Ubuntu, macOS and Windows with
+Python 3.12 and 3.14 (the version Hermes ships), the extension tests on all three, and the installer
+tests and shellcheck on Ubuntu. "Not run end to end" means no one has yet driven a real Hermes and a
+real VS Code through a review on that setup; reports welcome. `scripts/install.sh` is bash; on
 native Windows run it from Git Bash, or install the plugin and the extension by hand.
 
 On Windows, a repo path containing `&`, `^` or `%` may be misread when `review_request` opens VS Code
