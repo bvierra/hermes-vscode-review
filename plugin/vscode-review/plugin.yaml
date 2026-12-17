@@ -5,7 +5,10 @@ description: >
   Review Hermes's working-tree changes as diffs in VS Code. The plugin
   snapshots the tree at the end of every turn, registers the session with the
   local review broker, and carries the comments you write back into the
-  session that wrote the code.
+  session that wrote the code. The plugin starts that broker itself (it ships
+  inside this plugin) as a long-lived background process listening on
+  127.0.0.1 only, and replaces it when a newer plugin ships a newer one; turn
+  manage_broker off to run it yourself.
 provides_tools:
   - review_request
   - review_reply

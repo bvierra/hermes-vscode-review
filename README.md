@@ -22,6 +22,7 @@ the session that wrote the code.** Hermes replies on each thread and resolves th
 - [How it works](#how-it-works)
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
+- [Platforms](#platforms)
 - [Reviewing](#reviewing)
 - [What Hermes sees](#what-hermes-sees)
 - [Development](#development)
@@ -33,14 +34,15 @@ the session that wrote the code.** Hermes replies on each thread and resolves th
 
 ```mermaid
 flowchart LR
-    subgraph WSL
+    subgraph Hermes["Hermes machine (Linux, WSL, macOS or Windows)"]
         H["Hermes session<br/>+ vscode-review plugin"]
         B[("Broker<br/>127.0.0.1:47913<br/>SQLite")]
         G[("git repo<br/>refs/hermes-review/*")]
     end
-    subgraph Windows
-        V["VS Code<br/>Hermes Reviews extension"]
+    subgraph Editor["VS Code (same machine, or Windows for Hermes in WSL)"]
+        V["Hermes Reviews extension"]
     end
+    H -- "starts and watches" --> B
     H -- "turn end: snapshot" --> G
     H -- "POST snapshot · review_request" --> B
     B -- "deliveries (long-poll)" --> H
@@ -50,9 +52,17 @@ flowchart LR
 
 | Part | Where | What it does |
 |---|---|---|
-| **Broker** | `broker/` · Python, aiohttp, SQLite · systemd user service | Owns sessions, snapshots, threads, reviews and deliveries. Routes each review to the right place, and drives the kanban CLI for cards. |
-| **Hermes plugin** | `plugin/vscode-review/` · Python stdlib only | Snapshots the tree at turn end, registers the session, and long-polls for deliveries. Adds the tools `review_request`, `review_reply` and `review_threads`. |
-| **VS Code extension** | `extension/` · TypeScript, Windows side | The **Hermes Reviews** sidebar, read-only `hermes-snap:` diffs, and comment threads. |
+| **Broker** | `plugin/vscode-review/hermes_review_broker/` · Python, aiohttp, SQLite | Owns sessions, snapshots, threads, reviews and deliveries. Routes each review to the right place, and drives the kanban CLI for cards. The plugin starts it; there is no service to install. |
+| **Hermes plugin** | `plugin/vscode-review/` · Python stdlib only | Starts the broker and keeps it up, snapshots the tree at turn end, registers the session, and long-polls for deliveries. Adds the tools `review_request`, `review_reply` and `review_threads`. |
+| **VS Code extension** | `extension/` · TypeScript | The **Hermes Reviews** sidebar, read-only `hermes-snap:` diffs, and comment threads. |
+
+**The broker is a long-lived local process.** The first Hermes process that loads the plugin (the
+gateway, a CLI or TUI session, a kanban worker) starts the broker with Hermes's own Python, which
+already has aiohttp. The broker listens on **127.0.0.1 only**, port 47913, and keeps running in the
+background after that Hermes process exits, so every session and VS Code share one broker. Its
+output goes to `broker.log` in its data directory (`~/.hermes/plugin-data/vscode-review/` by
+default). When a plugin update ships a newer broker, the next Hermes process stops the old one and
+starts the new one. To run the broker yourself instead, turn the plugin setting `manage_broker` off.
 
 **The loop:**
 1. Hermes finishes a turn, and the plugin snapshots the working tree.
@@ -66,8 +76,10 @@ flowchart LR
 
 ## Requirements
 
-- **WSL** (developed on Arch under WSL2), with **Hermes** installed.
-- **VS Code on Windows.** Repos open over `\\wsl.localhost\...`, and Remote-WSL is not needed.
+- **Hermes**, on Linux, WSL, macOS or Windows. See [Platforms](#platforms) for what is tested where.
+- **VS Code** that can open the repos Hermes works in: on the same machine, through Remote-WSL, or,
+  with Hermes in WSL, Windows VS Code opening `\\wsl.localhost\...` folders.
+- **git** and **bash**, for the installer.
 - **[mise](https://mise.jdx.dev).** It provides every other tool at the versions pinned in
   `mise.toml`: Python 3.12, Node 24, uv and shellcheck.
 
@@ -75,23 +87,41 @@ flowchart LR
 
 ```sh
 mise install                  # toolchain from mise.toml
-mise run setup                # broker venv + extension node_modules
 mise run install:dry-run      # see exactly what the install will change
-mise run install              # broker service + Hermes plugin + VS Code extension
+mise run install              # Hermes plugin + VS Code extension
 ```
 
 Then:
 
-1. Restart Hermes so the plugin loads: `hermes gateway restart`, and restart the desktop app.
+1. Restart Hermes so the plugin loads: `hermes gateway restart`, and restart the desktop app. The
+   plugin starts the broker as it loads; `mise run broker:status` shows it answering.
 2. In VS Code, run **Developer: Reload Window**, then **Hermes Review: Connect**. Connect reads the
    broker's token and keeps it in VS Code's secret storage.
 3. In a Hermes session inside a git repo, ask for a change, then say *"request a review"*. VS Code
    opens the repo and the snapshot appears under **Hermes Reviews**.
 
 > [!IMPORTANT]
-> Run the install from the main checkout, not a linked git worktree. The broker service and the
-> plugin symlinks point at the directory you install from, so the installer refuses a worktree unless
-> you pass `--allow-worktree`. See [Installer details](#installer-details).
+> Run the install from the main checkout, not a linked git worktree. The plugin symlinks point at the
+> directory you install from, and the plugin starts the broker from there, so the installer refuses a
+> worktree unless you pass `--allow-worktree`. See [Installer details](#installer-details).
+
+## Platforms
+
+| Setup | How VS Code finds the repo and the token | Verified |
+|---|---|---|
+| **Hermes in WSL, Windows VS Code** | Repos open as `\\wsl.localhost\<distro>\...` folders; the token is read through the same UNC path. The installer installs the extension into Windows VS Code from WSL. | Unit tests in CI (Ubuntu), and the full end-to-end loop run by hand. |
+| **VS Code Remote-WSL** | The extension runs in WSL, next to Hermes; plain Linux paths. | Unit tests in CI. Not run end to end. |
+| **Linux** | Same machine, plain paths. | Unit tests in CI (Ubuntu). Not run end to end. |
+| **macOS** | Same machine, plain paths. No systemd: the installer skips the old-service step with a note. | Unit tests in CI (macOS). Not run end to end. |
+| **Windows (native)** | Same machine, drive-letter paths, compared case-insensitively. | Unit tests in CI (Windows). Not run end to end. |
+
+CI (`.github/workflows/ci.yml`) runs the broker, plugin and extension tests on Ubuntu, macOS and
+Windows, and the installer tests and shellcheck on Ubuntu. The only end-to-end run with a real Hermes
+and a real VS Code so far is Hermes in WSL with Windows VS Code. `scripts/install.sh` is bash; on
+native Windows run it from Git Bash, or install the plugin and the extension by hand.
+
+On Windows, a repo path containing `&`, `^` or `%` may be misread when `review_request` opens VS Code
+through `code.cmd`.
 
 ## Reviewing
 
@@ -154,7 +184,7 @@ One message per review:
 [VS Code review · session <id> · snapshot #<seq> · verdict: changes requested]
 ```
 
-Each thread is listed with its code quoted. A single comment sent with **Send now** arrives as
+Each thread is listed with its code quoted. A single comment sent with **Send Comment Now** arrives as
 `[VS Code comment · send now]`. Hermes answers with its tools:
 
 | Tool | Purpose |
@@ -169,7 +199,7 @@ Every common job is a mise task. Run `mise tasks` for the full list.
 
 | Task | What it does |
 |---|---|
-| `mise run setup` | Creates `broker/.venv` (`uv sync`) and the extension's `node_modules` (`npm ci`). |
+| `mise run setup` | Creates `broker/.venv` (`uv sync`, for the broker's tests and the `broker:*` tasks) and the extension's `node_modules` (`npm ci`). |
 | `mise run check` | shellcheck, typecheck, and **every** test suite, in parallel. |
 | `mise run test` | All four test suites: broker, plugin, extension and installer. |
 | `mise run test:broker` · `test:plugin` · `test:extension` · `test:install` | One suite. |
@@ -177,36 +207,49 @@ Every common job is a mise task. Run `mise tasks` for the full list.
 | `mise run typecheck` · `lint` | `tsc --noEmit` · shellcheck plus typecheck. |
 | `mise run ext:build` · `ext:package` | Bundle into `extension/dist` · build `.vsix/hermes-review.vsix`. |
 | `mise run ext:install` | Rebuild the extension and install it into VS Code, Windows VS Code from WSL included. Then reload the window. |
-| `mise run broker:dev` | A throwaway broker in the foreground on `:47914`, with its data in `.dev/`. The installed one is untouched. |
-| `mise run broker:restart` · `broker:status` · `broker:logs` · `broker:token` | Manage the installed broker service. |
+| `mise run broker:dev` | A throwaway broker in the foreground on `:47914`, with its data in `.dev/`. The running one is untouched. |
+| `mise run broker:status` | Asks the running broker's `/v1/health` (no token needed). |
+| `mise run broker:restart` | Stops the running broker. The plugin starts it again, from the current code, on the next Hermes session or review tool call. |
+| `mise run broker:logs` | Follows `<data dir>/broker.log`. |
+| `mise run broker:token` | Prints the token the extension connects with. |
 | `mise run install` · `install:dry-run` · `uninstall` | The installer. |
 | `mise run clean` | Remove `extension/dist`, `.vsix` and `.dev`. Venvs and `node_modules` are kept. |
+
+`broker:status`, `broker:restart`, `broker:logs` and `broker:token` read `HERMES_REVIEW_HOME` and
+`HERMES_REVIEW_PORT` like the broker does. `broker:restart`, `broker:token` and `broker:dev` run from
+`broker/.venv`, so they need `mise run setup:broker` first.
 
 ### The edit loop
 
 | You changed | To see it |
 |---|---|
 | `extension/` | `mise run ext:install`, then **Developer: Reload Window** in VS Code. |
-| `broker/` | `mise run broker:restart`. The service runs from `broker/.venv`, which installs the broker editable. |
-| `plugin/vscode-review/` | `hermes gateway restart`, and restart the desktop app. Each profile's plugin is a symlink into this checkout. |
+| `plugin/vscode-review/hermes_review_broker/` | `mise run broker:restart`. The next Hermes call starts the broker from the checkout's current code. |
+| the rest of `plugin/vscode-review/` | `hermes gateway restart`, and restart the desktop app. Each profile's plugin is a symlink into this checkout. |
 
 When you change the extension, bump `"version"` in `extension/package.json` too. VS Code reliably
 loads a new build only when the version changes. Bumping it also needs
 `npm install --package-lock-only` so the lockfile matches.
 
+When you change the broker in a way older plugins should pick up on their own, bump `__version__` in
+`plugin/vscode-review/hermes_review_broker/__init__.py`: a running Hermes replaces a broker only when
+the one it ships is strictly newer.
+
 ### Layout
 
 ```text
-broker/                 the broker: src/hermes_review_broker/, tests/, systemd unit
-plugin/vscode-review/   the Hermes plugin (stdlib only) and its tests
-extension/              the VS Code extension: src/, test/, esbuild bundle
-scripts/                install.sh and its dry-run test suite
-docs/superpowers/       design spec, implementation plan, Hermes surface notes
-mise.toml               toolchain and tasks
+plugin/vscode-review/                       the Hermes plugin (stdlib only) and its tests
+plugin/vscode-review/hermes_review_broker/  the broker, shipped inside the plugin
+broker/                                     the broker's dev project: pyproject, tests
+extension/                                  the VS Code extension: src/, test/, esbuild bundle
+scripts/                                    install.sh and its test suite
+docs/superpowers/                           design spec, implementation plan, Hermes surface notes
+mise.toml                                   toolchain and tasks
 ```
 
-The plugin runs inside Hermes's own Python, so it uses the **standard library only**. Its tests run in a
-throwaway uv environment that adds pytest alone.
+The plugin runs inside Hermes's own Python, so it uses the **standard library only**; it never
+imports the broker, it starts it as a separate process. The plugin's tests run in a throwaway uv
+environment with pytest and aiohttp.
 
 ## Configuration
 
@@ -215,22 +258,27 @@ throwaway uv environment that adds pytest alone.
 
 | Setting | Default | |
 |---|---|---|
-| `code_path` | *(found)* | The `code` launcher `review_request` opens the repo with. Empty looks for the Windows VS Code under `/mnt/c` (per-user install, then machine-wide), then `code` on PATH. |
-| `broker_url` | `http://127.0.0.1:47913` | |
+| `code_path` | *(found)* | The `code` launcher `review_request` opens the repo with. Empty looks, per-user install first: on Windows for `code.cmd` under `%LOCALAPPDATA%` then `%ProgramFiles%`; on macOS for the app in `/Applications` then `~/Applications`; on Linux/WSL for the Windows VS Code under `/mnt/c`. Then `code` on PATH. |
+| `broker_url` | `http://127.0.0.1:47913` | Where the plugin finds the broker, and the port it starts it on. |
+| `manage_broker` | `true` | Start the broker when it is not running, and replace it when this plugin ships a newer one. Only for a `broker_url` on 127.0.0.1 or localhost. Off: the plugin only connects, and you run the broker yourself. |
 | `ref_retention_days` | `30` | How long the hidden snapshot refs are kept after a session's last snapshot. `0` keeps them for ever. |
 
 `plugins.entries.vscode-review.allow_gateway_injection` must be `true`; the installer sets it. Without
 it, a review sent to an idle session can't start a turn.
 
-**Broker** (environment; for the installed service, set these in the unit, see below):
+**Broker** (environment). The plugin starts the broker with the environment of the Hermes process
+that starts it, so set these where Hermes runs:
 
 | Variable | Default | |
 |---|---|---|
-| `HERMES_REVIEW_HOME` | `~/.hermes/plugin-data/vscode-review` | Holds `broker.db` and `token`. |
-| `HERMES_REVIEW_PORT` | `47913` | |
+| `HERMES_REVIEW_HOME` | `~/.hermes/plugin-data/vscode-review` | Holds `broker.db`, `token` and `broker.log` (kept as `broker.log.1` once it passes 1 MiB). The plugin reads the token from here too. |
+| `HERMES_REVIEW_PORT` | `47913` | Only for a broker you start yourself. One the plugin starts listens on `broker_url`'s port. |
 | `HERMES_REVIEW_RETENTION_DAYS` | `30` | Sessions idle this long are purged, except a session that still has an unsent draft. `0` turns purging off. |
 
-**Extension** (VS Code settings): `hermesReview.brokerUrl`, default `http://127.0.0.1:47913`.
+**Extension** (VS Code settings): `hermesReview.brokerUrl`, default `http://127.0.0.1:47913`. The
+token is looked up in `$HERMES_REVIEW_HOME/token`, then in the WSL home over `\\wsl.localhost`, then in
+`~/.hermes/plugin-data/vscode-review/token` on the machine VS Code runs on; failing all three,
+**Hermes Review: Connect** asks you to paste it (`mise run broker:token` prints it).
 
 **Snapshots** live in `refs/hermes-review/<session>/<seq>` inside your repo, one per turn that changed
 the tree. They're pruned after `ref_retention_days`. To clear them all by hand:
@@ -242,21 +290,15 @@ git for-each-ref --format='delete %(refname)' refs/hermes-review/ | git update-r
 <details>
 <summary><b>Moving the port or the data directory</b></summary>
 
-The installed unit doesn't inherit your shell. Moving either takes all four of these steps:
-
-1. Add a drop-in for the unit: `systemctl --user edit hermes-review-broker.service`
-   ```ini
-   [Service]
-   Environment=HERMES_REVIEW_PORT=49000
-   Environment=HERMES_REVIEW_HOME=%h/somewhere/else
-   ```
-   then run `systemctl --user daemon-reload && systemctl --user restart hermes-review-broker.service`.
-   Use a drop-in rather than editing the unit file, because `install-unit` rewrites that file.
-2. Set the plugin's `broker_url` in each profile.
-3. Set the extension's `hermesReview.brokerUrl`.
-4. Export the same variables in any shell where you run the installer or `broker:token`.
-
-A new data directory also means a new token, so run **Hermes Review: Connect** again.
+- **Port:** set the plugin's `broker_url` in each profile (the plugin starts the broker on that port),
+  and the extension's `hermesReview.brokerUrl` to the same URL. Then `mise run broker:restart` with the
+  old port still in effect (`HERMES_REVIEW_PORT=<old>` if you had moved it before), so the broker on the
+  old port stops; the next Hermes call starts one on the new port.
+- **Data directory:** set `HERMES_REVIEW_HOME` in the environment Hermes runs in, and restart Hermes
+  after `mise run broker:restart`. A new data directory means a new token, so run **Hermes Review:
+  Connect** again; if VS Code doesn't see that variable, paste the token from `mise run broker:token`
+  (run with the same `HERMES_REVIEW_HOME`).
+- Export the same variables in any shell where you run the `broker:*` tasks or the uninstall.
 </details>
 
 <a id="installer-details"></a>
@@ -265,20 +307,23 @@ A new data directory also means a new token, so run **Hermes Review: Connect** a
 
 `scripts/install.sh` (`--help` for every flag) does these steps:
 
-1. `uv sync` in `broker/`.
-2. `install-unit` writes `~/.config/systemd/user/hermes-review-broker.service`. The installer then
-   enables and restarts it, and waits until the unit is active and its token exists.
-3. For each profile in `--profiles` (default `default assistant`):
+1. Removes the `hermes-review-broker.service` systemd user unit that earlier versions installed, if
+   `~/.config/systemd/user/hermes-review-broker.service` exists: `systemctl --user disable --now`,
+   deletes the file, `daemon-reload`. Failures only warn; a unit that won't stop keeps its file so you
+   can stop it by hand. Without `systemctl` (macOS) the step is skipped with a note.
+2. For each profile in `--profiles` (default `default assistant`):
    - symlinks `plugin/vscode-review` into `$HERMES_HOME/plugins/`;
    - runs `hermes plugins enable vscode-review`;
    - sets `allow_gateway_injection`.
 
    If a profile's `plugins/vscode-review` is already a real directory, the install stops before
    changing anything.
-4. Builds the extension and installs it. If the `code` CLI is the **Windows** one, the vsix is first
+3. Builds the extension and installs it. If the `code` CLI is the **Windows** one, the vsix is first
    copied to `%LOCALAPPDATA%\Temp\hermes-review` and installed through `code.cmd`, because VS Code
    can't extract a vsix from `\\wsl.localhost`. Afterwards it checks the extension is listed by
    `--list-extensions`, and fails loudly if it isn't.
+
+It installs no broker: the plugin starts it.
 
 | Flag | |
 |---|---|
@@ -286,10 +331,10 @@ A new data directory also means a new token, so run **Hermes Review: Connect** a
 | `--profiles "a b"` | Which Hermes profiles get the plugin. |
 | `--skip-extension` · `--extension-only` | Leave VS Code alone · do *only* the extension (`mise run ext:install`). |
 | `--allow-worktree` | Install from a linked git worktree anyway. |
-| `--uninstall` | Reverse every step. |
+| `--uninstall` | Reverse every step and stop the broker. |
 
-The unit's `ExecStart` and the plugin symlinks are absolute paths into the checkout you installed
-from. If you move or delete that checkout, run the install again from the new location.
+The plugin symlinks are absolute paths into the checkout you installed from, and the plugin starts the
+broker from there. If you move or delete that checkout, run the install again from the new location.
 </details>
 
 ## Troubleshooting
@@ -312,17 +357,27 @@ click the snapshot in the sidebar.
 **`Undelivered` comments.** The reason is shown on the comment. Fix the cause, for example the broker
 or Hermes being down, then use **Retry Delivery**.
 
-**The extension isn't in VS Code after an install.** Check from the Windows side. From WSL, the bash
-wrapper reports the WSL remote extension host, not the Windows one:
+**The extension isn't in VS Code after an install.** With Hermes in WSL, check from the Windows side:
+from WSL, the bash wrapper reports the WSL remote extension host, not the Windows one.
 
 ```sh
 cmd.exe /c call 'C:\Users\<you>\AppData\Local\Programs\Microsoft VS Code\bin\code.cmd' --list-extensions
 ```
 
-**The broker.** `mise run broker:status` should print `200`. Otherwise run `mise run broker:logs`.
-The unit restarts 90 s after a failure; WSL won't let it re-bind the port any sooner.
+**The broker.** `mise run broker:status` should print `up: {"service": "hermes-review-broker", …}`.
+- *not running*: nothing has started it yet. Any Hermes session or review tool call starts it; if
+  none does, read `mise run broker:logs` (`<data dir>/broker.log`) for why it exited.
+- *HTTP 401 or 404*: the port is held by a broker from before the plugin managed it, usually the old
+  systemd unit. The plugin will not replace that one. Run the installer again, which removes the unit
+  (or `systemctl --user disable --now hermes-review-broker.service` yourself).
+- Hermes's log says `vscode-review: the review broker needs aiohttp in Hermes's Python`: the Python
+  Hermes runs on lacks aiohttp (Hermes bundles it, so this points at an unusual Hermes install).
+  Install it there, or start the broker yourself and turn `manage_broker` off. Hermes's log also
+  names any other reason the plugin could not start the broker.
+- A broker started by a kanban worker can end with that worker. The next Hermes call starts it again;
+  its data is in SQLite, and VS Code reconnects.
 
-**`401` from the broker.** The extension's token is from another data directory. Run
+**`401` from the broker in VS Code.** The extension's token is from another data directory. Run
 `mise run broker:token`, then **Hermes Review: Connect** again.
 
 **Hermes keeps working when the broker is down.** The tools return `{"success": false, "error": …}`
@@ -334,7 +389,9 @@ and snapshots are skipped and logged. Nothing is ever raised into a turn.
 mise run uninstall            # or: scripts/install.sh --uninstall --dry-run
 ```
 
-This stops and removes the broker service. In every profile it disables the plugin, unsets
+This removes the old broker service if it is still there, and stops the running broker with its own
+`stop` command (which needs a Python with aiohttp: `broker/.venv` after `mise run setup:broker`, or a
+`python3` that has it; otherwise it warns). In every profile it disables the plugin, unsets
 `allow_gateway_injection` and removes the symlink. It also uninstalls the VS Code extension. Steps that
 undo something already gone only warn, so the uninstall can be run twice.
 
