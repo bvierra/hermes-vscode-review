@@ -103,6 +103,23 @@ describe("what a window does with a request that reaches it", () => {
     });
   });
 
+  it("opens a native Windows request in the window holding that folder", () => {
+    const seen = new Set<string>();
+    const winRequest = request({ repo_root: "C:/Users/u/repo" });
+    expect(decideRequest(winRequest, ["C:/Users/u/repo"], seen)).toEqual({
+      open: true,
+      remember: true,
+    });
+    expect(decideRequest(winRequest, ["c:\\Users\\u"], seen)).toEqual({
+      open: true,
+      remember: true,
+    });
+    expect(decideRequest(winRequest, ["C:/Users/u/repo2"], seen)).toEqual({
+      open: false,
+      remember: false,
+    });
+  });
+
   it("opens and remembers a request for the repo it holds, once", () => {
     const seen = new Set<string>();
     const first = decideRequest(request(), [root], seen);

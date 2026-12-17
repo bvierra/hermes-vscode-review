@@ -77,22 +77,76 @@ export function wslPathFor(folder: UriLike): string | null {
   return uncToWsl(folder.fsPath);
 }
 
+/** A drive-letter path once its separators are forward slashes. */
+const DRIVE_RE = /^([A-Za-z]):(\/|$)/;
+
+/**
+ * A repo path in the one shape both sides are compared in.
+ *
+ * Backslashes become `/`, a trailing separator goes, and a drive letter is
+ * written upper-case, as `git rev-parse --show-toplevel` prints it on Windows
+ * (`C:/Users/x/repo`). A drive root keeps its slash (`C:/`), the POSIX root
+ * stays `/`. Nothing else changes case: that is for the comparison to decide.
+ */
+export function normalizeRepoPath(path: string): string {
+  const slashed = path.replace(/\\/g, "/");
+  const drive = DRIVE_RE.exec(slashed);
+  if (drive !== null) {
+    const rest = slashed.slice(2).replace(/\/+$/, "");
+    return `${drive[1].toUpperCase()}:${rest || "/"}`;
+  }
+  return slashed.replace(/\/+$/, "") || (slashed.startsWith("/") ? "/" : "");
+}
+
+/**
+ * The repo path the broker would report for a workspace folder.
+ *
+ * A WSL share is mapped to the WSL path behind it, because that is where
+ * Hermes runs. Any other folder shares its filesystem with Hermes, so its own
+ * `fsPath`, normalized, is the path. Read from `fsPath`, never `path`.
+ */
+export function repoPathFor(folder: UriLike): string | null {
+  const wsl = wslPathFor(folder);
+  if (wsl !== null) {
+    return wsl;
+  }
+  const local = normalizeRepoPath(folder.fsPath);
+  return local === "" ? null : local;
+}
+
+/**
+ * The form two repo paths are compared in.
+ *
+ * Windows drive paths are case-insensitive, as the filesystem under them is;
+ * POSIX paths are compared exactly.
+ */
+function comparable(path: string): string {
+  const normal = normalizeRepoPath(path);
+  return DRIVE_RE.test(normal) ? normal.toLowerCase() : normal;
+}
+
 /**
  * Whether `child` is `parent` or lies inside it.
  *
- * Both sides are WSL paths, so the comparison is case-sensitive, and it only
- * matches on a separator: `/p/thing` does not hold `/p/thing-2`.
+ * Both sides are normalized first, so `c:\Users\u\repo` holds
+ * `C:/Users/u/repo/x`. Drive paths compare case-insensitively, POSIX paths
+ * case-sensitively, and a match is only ever on a separator: `/p/thing`
+ * does not hold `/p/thing-2`.
  */
 export function pathContains(parent: string, child: string): boolean {
   if (!parent || !child) {
     return false;
   }
-  const root = parent.replace(/\/+$/, "") || "/";
-  const target = child.replace(/\/+$/, "") || "/";
+  const root = comparable(parent);
+  const target = comparable(child);
+  if (!root || !target) {
+    return false;
+  }
   if (root === target) {
     return true;
   }
-  const prefix = root === "/" ? "/" : `${root}/`;
+  // A root (`/` or `C:/`) already ends on its separator.
+  const prefix = root.endsWith("/") ? root : `${root}/`;
   return target.startsWith(prefix);
 }
 

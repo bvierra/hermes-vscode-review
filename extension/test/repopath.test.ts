@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+
+import { normalizeRepoPath, pathContains, repoPathFor } from "../src/paths";
+
+describe("repoPathFor", () => {
+  const cases: [string, string, string][] = [
+    ["macOS folder", "/Users/u/p/repo", "/Users/u/p/repo"],
+    ["Linux or Remote-WSL folder", "/home/u/repo", "/home/u/repo"],
+    ["trailing separator", "/home/u/repo/", "/home/u/repo"],
+    ["native Windows folder", "c:\\Users\\u\\repo", "C:/Users/u/repo"],
+    ["Windows drive root", "d:\\", "D:/"],
+    [
+      "WSL share over wsl.localhost",
+      "\\\\wsl.localhost\\Arch\\home\\u\\repo",
+      "/home/u/repo",
+    ],
+    ["WSL share over wsl$", "//wsl$/arch/home/u/repo/", "/home/u/repo"],
+  ];
+  for (const [name, fsPath, expected] of cases) {
+    it(`maps a ${name}`, () => {
+      expect(repoPathFor({ fsPath })).toBe(expected);
+    });
+  }
+
+  it("reads fsPath, never path", () => {
+    const folder = {
+      fsPath: "\\\\wsl.localhost\\archlinux\\home\\user\\p\\w",
+      path: "/archlinux/home/user/p/w",
+    };
+    expect(repoPathFor(folder)).toBe("/home/user/p/w");
+  });
+
+  it("has no repo path for an empty folder path", () => {
+    expect(repoPathFor({ fsPath: "" })).toBeNull();
+  });
+});
+
+describe("normalizeRepoPath", () => {
+  it("uses forward slashes and drops a trailing separator", () => {
+    expect(normalizeRepoPath("C:\\Users\\u\\repo\\")).toBe("C:/Users/u/repo");
+    expect(normalizeRepoPath("/home/u/repo//")).toBe("/home/u/repo");
+    expect(normalizeRepoPath("/")).toBe("/");
+  });
+
+  it("writes the drive letter as git prints it and keeps the rest", () => {
+    expect(normalizeRepoPath("c:/Users/u/Repo")).toBe("C:/Users/u/Repo");
+    expect(normalizeRepoPath("c:")).toBe("C:/");
+  });
+
+  it("leaves POSIX case alone", () => {
+    expect(normalizeRepoPath("/Users/U/Repo")).toBe("/Users/U/Repo");
+  });
+});
+
+describe("pathContains across platforms", () => {
+  const cases: [string, string, string, boolean][] = [
+    ["macOS repo itself", "/Users/u/p/repo", "/Users/u/p/repo", true],
+    ["macOS subfolder", "/Users/u/p", "/Users/u/p/repo", true],
+    ["Linux repo itself", "/home/u/repo", "/home/u/repo", true],
+    ["Windows folder vs git root", "c:\\Users\\u\\repo", "C:/Users/u/repo", true],
+    ["Windows git root vs folder", "C:/Users/u/repo", "c:\\Users\\u\\repo", true],
+    ["Windows subfolder of the folder", "c:\\Users\\u\\repo", "C:/Users/u/repo/sub", true],
+    ["Windows parent folder", "c:\\Users\\u", "C:/Users/u/repo", true],
+    ["Windows case differs", "c:\\users\\U\\REPO", "C:/Users/u/repo", true],
+    ["Windows sibling prefix", "C:/Users/u/repo", "C:/Users/u/repo2", false],
+    ["Windows sibling prefix, mixed", "c:\\Users\\u\\repo", "C:/Users/u/repo2/x", false],
+    ["other drive", "d:\\Users\\u\\repo", "C:/Users/u/repo", false],
+    ["POSIX case differs", "/home/u/Repo", "/home/u/repo", false],
+    ["macOS case differs", "/Users/u/p/Repo", "/Users/u/p/repo", false],
+    ["drive path vs POSIX path", "C:/home/u/repo", "/home/u/repo", false],
+    ["Windows drive root", "c:\\", "C:/Users/u/repo", true],
+    ["POSIX root", "/", "/Users/u/repo", true],
+  ];
+  for (const [name, parent, child, expected] of cases) {
+    it(`${name}: ${expected}`, () => {
+      expect(pathContains(parent, child)).toBe(expected);
+    });
+  }
+});

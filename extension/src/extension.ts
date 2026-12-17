@@ -23,7 +23,7 @@ import {
   type OpenDeps,
   type SeenStore,
 } from "./opener";
-import { liveFileUnc, wslPathFor } from "./paths";
+import { liveFileUnc, repoPathFor } from "./paths";
 import { SnapshotContentProvider } from "./snapfs";
 import {
   diffFor,
@@ -48,11 +48,16 @@ const NAMES_KEY = "hermesReview.rowNames";
 /** The events that mean the sidebar is out of date. */
 const TREE_EVENTS = new Set(["snapshot.created", "session.updated", "resync"]);
 
-/** The WSL paths of this window's workspace folders, for the socket hello. */
+/**
+ * The repo paths of this window's workspace folders, for the socket hello.
+ *
+ * A WSL share maps to its WSL path; a local folder (macOS, Linux, native
+ * Windows, Remote-WSL) is its own normalized path.
+ */
 export function wslFolders(): string[] {
   const folders = vscode.workspace.workspaceFolders ?? [];
   return folders
-    .map((folder) => wslPathFor(folder.uri))
+    .map((folder) => repoPathFor(folder.uri))
     .filter((path): path is string => path !== null);
 }
 
