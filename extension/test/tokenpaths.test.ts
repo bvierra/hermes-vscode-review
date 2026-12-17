@@ -53,6 +53,15 @@ describe("tokenCandidates", () => {
     ).toBe("D:\\hermes\\token");
   });
 
+  it("expands ~ in HERMES_REVIEW_HOME, as the broker does, and skips a relative one", () => {
+    expect(
+      tokenCandidates({ reviewHome: "~/rv", homeDir: "/Users/u", folders: [] })[0],
+    ).toBe("/Users/u/rv/token");
+    expect(
+      tokenCandidates({ reviewHome: "rv", homeDir: "/Users/u", folders: [] }),
+    ).toEqual(["/Users/u/.hermes/plugin-data/vscode-review/token"]);
+  });
+
   it("ignores an empty HERMES_REVIEW_HOME and an empty home", () => {
     expect(tokenCandidates({ reviewHome: "  ", homeDir: "", folders: [] })).toEqual([]);
   });

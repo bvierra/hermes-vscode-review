@@ -225,6 +225,18 @@ function relativeRepoFile(path: string): string | null {
 }
 
 /**
+ * Whether a normalized repo root is absolute (`/…` or a drive path) with no
+ * `.` or `..` segment. The broker stores the root it was given, so it is
+ * checked like the path: a climbing root would open a file outside any repo.
+ */
+function isPlainAbsolute(root: string): boolean {
+  if (!root.startsWith("/") && !DRIVE_RE.test(root)) {
+    return false;
+  }
+  return !root.split("/").some((segment) => segment === "." || segment === "..");
+}
+
+/**
  * The real file behind a snapshot's path, from wherever this window reaches it.
  *
  * A folder that holds the repo decides: a WSL share opens it over UNC (as
@@ -240,7 +252,7 @@ export function liveFileTarget(
 ): LiveFileTarget | null {
   const relative = relativeRepoFile(path);
   const root = normalizeRepoPath(repoRoot);
-  if (relative === null || root === "") {
+  if (relative === null || !isPlainAbsolute(root)) {
     return null;
   }
   const local = { kind: "local", path: `${root.replace(/\/$/, "")}/${relative}` } as const;
@@ -313,6 +325,23 @@ export function localTokenPath(homeDir: string): string {
 }
 
 /**
+ * `$HERMES_REVIEW_HOME` as the broker reads it: a leading `~` is the home
+ * directory. A relative value would resolve against the extension host's
+ * working directory, which is not where the broker looked, so it is skipped.
+ */
+function expandReviewHome(raw: string | undefined, homeDir: string): string | null {
+  const value = raw?.trim();
+  if (!value) {
+    return null;
+  }
+  if (value === "~" || value.startsWith("~/") || value.startsWith("~\\")) {
+    return homeDir ? joinUnder(homeDir, value.slice(2)).replace(/[\\/]+$/, "") : null;
+  }
+  const absolute = value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\");
+  return absolute ? value : null;
+}
+
+/**
  * Every place the broker's token may be, in the order to try them.
  *
  * `$HERMES_REVIEW_HOME/token` first (the broker's own override), then the
@@ -321,7 +350,7 @@ export function localTokenPath(homeDir: string): string {
  */
 export function tokenCandidates(lookup: TokenLookup): string[] {
   const candidates: string[] = [];
-  const reviewHome = lookup.reviewHome?.trim();
+  const reviewHome = expandReviewHome(lookup.reviewHome, lookup.homeDir);
   if (reviewHome) {
     candidates.push(joinUnder(reviewHome, "token"));
   }

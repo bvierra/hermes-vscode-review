@@ -52,6 +52,23 @@ describe("liveFileTarget", () => {
     expect(liveFileTarget([], "/home/b/p/t", "a.ts")).toBeNull();
   });
 
+  it("refuses a repo root that climbs or is not absolute", () => {
+    // The broker stores whatever repo_root it was given, so the root is no
+    // more trusted than the path: a climbing root must not reach /etc.
+    const local = [{ fsPath: "/home/u/repo" }];
+    const windows = [{ fsPath: "c:\\Users\\u\\repo" }];
+    for (const root of [
+      "/home/u/repo/../../etc",
+      "/home/u/repo/./x",
+      "repo",
+      "",
+    ]) {
+      expect(liveFileTarget(local, root, "passwd")).toBeNull();
+    }
+    expect(liveFileTarget(windows, "C:/Users/u/repo/../../Windows", "x")).toBeNull();
+    expect(liveFileTarget(windows, "Users/u/repo", "x")).toBeNull();
+  });
+
   it("refuses a path that climbs, is absolute or is empty", () => {
     const local = [{ fsPath: "/Users/u/p/repo" }];
     const refused = [
