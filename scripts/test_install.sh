@@ -37,11 +37,20 @@ LIVE_STUBS="$WORK/stubs-live"
 NOPY_HOME="$WORK/home-nopy"
 NOPY_STUBS="$WORK/stubs-nopy"
 
-# A machine whose unit is active and refuses to stop. Stopping is the one
-# uninstall step that must stay fatal: deleting the unit file of a broker that
-# is still running leaves it serving with nothing to stop it by.
-STOPFAIL_HOME="$WORK/home-stopfail"
-STOPFAIL_STUBS="$WORK/stubs-stopfail"
+# A machine that still has the systemd unit earlier versions installed, with
+# stubs that succeed and write down how they were called, so the migration
+# away from that unit can run for real. Its systemctl refuses `disable` while
+# $MIGRATE_STUBS/refuse-disable exists, which is how a unit that will not stop
+# is reproduced.
+MIGRATE_HOME="$WORK/home-migrate"
+MIGRATE_STUBS="$WORK/stubs-migrate"
+MIGRATE_UNIT="$MIGRATE_HOME/.config/systemd/user/hermes-review-broker.service"
+
+# A macOS-like machine: no systemctl anywhere on PATH. Its PATH is this one
+# directory of links to the real tools the script needs, because the real
+# /usr/bin of a Linux test runner does hold a systemctl.
+MAC_HOME="$WORK/home-mac"
+MAC_BIN="$WORK/bin-mac"
 
 # A fake Windows mount. HERMES_REVIEW_MOUNT_ROOT exists for exactly this: the
 # install has to behave differently for a CLI under /mnt/<drive>/, and a test
@@ -182,23 +191,63 @@ EOF
 		ln -sfn "$(command -v "$real")" "$NOPY_STUBS/$real"
 	done
 
-	# `is-active` succeeds and `stop` fails: an active unit that will not stop.
-	mkdir -p "$STOPFAIL_HOME/.hermes/plugins" "$STOPFAIL_STUBS"
-	for tool in hermes npm npx code node; do
-		write_stub "$STOPFAIL_STUBS/$tool"
+	# The machine with the old unit. Every stub logs its argv to a file in
+	# the fake HOME; the unit file itself is written by each case that needs
+	# it, because the migration deletes it.
+	mkdir -p "$MIGRATE_HOME/.hermes/plugins" "$MIGRATE_HOME/.hermes/plugin-data/vscode-review" "$MIGRATE_STUBS"
+	for tool in npm npx code node; do
+		write_stub "$MIGRATE_STUBS/$tool"
 	done
-	cat >"$STOPFAIL_STUBS/systemctl" <<'EOF'
+	cat >"$MIGRATE_STUBS/hermes" <<'EOF'
 #!/usr/bin/env bash
-for arg in "$@"; do
-	if [[ $arg == is-active ]]; then exit 0; fi
-	if [[ $arg == stop ]]; then
-		echo "Job for hermes-review-broker.service failed" >&2
-		exit 1
-	fi
-done
 exit 0
 EOF
-	chmod +x "$STOPFAIL_STUBS/systemctl"
+	cat >"$MIGRATE_STUBS/systemctl" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$HOME/systemctl.log"
+if [[ -e "$(dirname "$0")/refuse-disable" && " $* " == *" disable "* ]]; then
+	echo "Job for hermes-review-broker.service failed" >&2
+	exit 1
+fi
+exit 0
+EOF
+	chmod +x "$MIGRATE_STUBS/hermes" "$MIGRATE_STUBS/systemctl"
+	# The broker's data, which no uninstall may delete.
+	: >"$MIGRATE_HOME/.hermes/plugin-data/vscode-review/broker.db"
+
+	# Two loud machines that differ only in their python3: one has aiohttp
+	# (it answers the import probe), one does not. Anything else they are
+	# asked to do is a failure.
+	local flavour
+	for flavour in aiohttp noaiohttp; do
+		for tool in hermes npm npx systemctl code node; do
+			write_stub "$WORK/stubs-$flavour/$tool"
+		done
+	done
+	cat >"$WORK/stubs-aiohttp/python3" <<'EOF'
+#!/usr/bin/env bash
+if [[ " $* " == *"import aiohttp"* ]]; then exit 0; fi
+echo "STUB EXECUTED: $0 $*" >&2
+exit 97
+EOF
+	cat >"$WORK/stubs-noaiohttp/python3" <<'EOF'
+#!/usr/bin/env bash
+if [[ " $* " == *"import aiohttp"* ]]; then exit 1; fi
+echo "STUB EXECUTED: $0 $*" >&2
+exit 97
+EOF
+	chmod +x "$WORK/stubs-aiohttp/python3" "$WORK/stubs-noaiohttp/python3"
+
+	# The macOS-like machine: links to the real tools, and no systemctl.
+	mkdir -p "$MAC_HOME/.hermes/plugins" "$MAC_BIN"
+	for tool in hermes npm npx code node; do
+		write_stub "$MAC_BIN/$tool"
+	done
+	for real in bash dirname basename cat grep tr env python3 git; do
+		if command -v "$real" >/dev/null 2>&1; then
+			ln -sfn "$(command -v "$real")" "$MAC_BIN/$real"
+		fi
+	done
 
 	# The Windows VS Code layout: the bash wrapper `code` and the `code.cmd`
 	# beside it that Windows actually runs. Both are loud stubs — every
@@ -232,9 +281,6 @@ echo "code ran: $*"
 exit 0
 EOF
 	chmod +x "$VERIFY_STUBS/uv" "$VERIFY_STUBS/code"
-	# install_broker waits for this pair; the systemctl stub above says the
-	# unit is active, so the token is all that is left to find.
-	: >"$VERIFY_HOME/.hermes/plugin-data/vscode-review/token"
 
 	# A canonical checkout and a linked worktree of it, both holding the
 	# repo skeleton, so the only difference between them is the git layout.
@@ -416,11 +462,6 @@ case_full_install() {
 	assert_rc_zero
 	assert_no_stub_ran
 	assert_order \
-		"(cd $repo/broker && $MISE_UV sync)" \
-		"$repo/broker/.venv/bin/python -m hermes_review_broker install-unit" \
-		"systemctl --user daemon-reload" \
-		"systemctl --user enable hermes-review-broker.service" \
-		"systemctl --user restart hermes-review-broker.service" \
 		"ln -sfn $repo/plugin/vscode-review $DEFAULT_HOME/plugins/vscode-review" \
 		"env HERMES_HOME=$DEFAULT_HOME $STUBS/hermes plugins enable vscode-review" \
 		"env HERMES_HOME=$DEFAULT_HOME $STUBS/hermes config set plugins.entries.vscode-review.allow_gateway_injection true" \
@@ -431,14 +472,183 @@ case_full_install() {
 		"(cd $repo/extension && npm run build)" \
 		"(cd $repo/extension && npm run package)" \
 		"$STUBS/code --install-extension $repo/.vsix/hermes-review.vsix --force"
-	# enable alone, then one restart: `enable --now` plus a restart would
-	# start the broker twice on a first install.
-	assert_absent "enable --now"
+	# The plugin starts the broker, so the install neither installs a
+	# service nor builds a venv for one.
+	assert_absent "install-unit"
+	assert_absent "uv sync"
+	assert_absent "systemctl --user enable"
+	assert_absent "systemctl --user restart"
 	# A Linux code takes the vsix where it lies: no copy, no cmd.exe.
 	assert_absent "cmd.exe"
 	assert_absent "hermes-review/hermes-review.vsix"
 	assert_contains "Hermes Review: Connect"
-	assert_contains "http://127.0.0.1:47913/v1/tree"
+	assert_contains "http://127.0.0.1:47913/v1/health"
+	pass "$CASE"
+}
+
+# Nothing in the script may still call the subcommand the broker no longer
+# has, not even on a path no other case reaches.
+case_no_install_unit_anywhere() {
+	CASE="install.sh never calls install-unit"
+	if grep -n 'install-unit' "$SRC_SCRIPT" >"$OUT"; then
+		fail "install.sh still mentions install-unit: $(head -3 "$OUT")"
+	fi
+	pass "$CASE"
+}
+
+# The unit earlier versions installed would keep an old broker on the port the
+# plugin's broker needs, so install and uninstall both take it out.
+case_migration_install_removes_the_old_unit() {
+	CASE="install disables and removes an old broker unit"
+	local repo="$WORK/repo-stop"
+	mkdir -p "$(dirname "$MIGRATE_UNIT")"
+	: >"$MIGRATE_UNIT"
+	rm -f "$MIGRATE_HOME/systemctl.log"
+	TEST_HOME="$MIGRATE_HOME"
+	TEST_STUBS="$MIGRATE_STUBS"
+	run_install "$repo" --profiles default --skip-extension
+	assert_rc_zero
+	assert_order \
+		"systemctl --user disable --now hermes-review-broker.service" \
+		"rm -f $MIGRATE_UNIT" \
+		"systemctl --user daemon-reload" \
+		"plugins enable vscode-review"
+	if [[ -e $MIGRATE_UNIT ]]; then
+		fail "the old unit file is still there: $MIGRATE_UNIT"
+	fi
+	if ! grep -qx -- "--user disable --now hermes-review-broker.service" "$MIGRATE_HOME/systemctl.log"; then
+		fail "systemctl was not asked to disable the unit: $(cat "$MIGRATE_HOME/systemctl.log" 2>/dev/null)"
+	fi
+	if ! grep -qx -- "--user daemon-reload" "$MIGRATE_HOME/systemctl.log"; then
+		fail "systemctl was not asked to daemon-reload"
+	fi
+	pass "$CASE"
+}
+
+case_migration_uninstall_removes_the_old_unit() {
+	CASE="uninstall disables and removes an old broker unit"
+	local repo="$WORK/repo-stop"
+	mkdir -p "$(dirname "$MIGRATE_UNIT")"
+	: >"$MIGRATE_UNIT"
+	TEST_HOME="$MIGRATE_HOME"
+	TEST_STUBS="$MIGRATE_STUBS"
+	run_install "$repo" --dry-run --uninstall --profiles default --skip-extension
+	assert_rc_zero
+	assert_order \
+		"systemctl --user disable --now hermes-review-broker.service" \
+		"rm -f $MIGRATE_UNIT" \
+		"systemctl --user daemon-reload" \
+		"plugins disable vscode-review"
+	rm -f "$MIGRATE_UNIT"
+	pass "$CASE"
+}
+
+case_migration_absent_is_a_no_op() {
+	CASE="no old unit: install and uninstall leave systemd alone"
+	local repo="$WORK/repo-ext" flags
+	# The ordinary fake machine has no unit file, and its systemctl is a
+	# loud stub, so any call at all would also fail assert_no_stub_ran.
+	for flags in "" "--uninstall"; do
+		# shellcheck disable=SC2086 # empty or one flag, split on purpose
+		run_install "$repo" --dry-run $flags
+		assert_rc_zero
+		assert_no_stub_ran
+		assert_absent "systemctl"
+		assert_contains "no old hermes-review-broker.service"
+	done
+	pass "$CASE"
+}
+
+# Warn-only: a unit that will not stop must not abort the install or the
+# uninstall, and its file stays so it can still be stopped by hand.
+case_migration_refused_stop_only_warns() {
+	CASE="an old unit that will not stop is warned about and kept"
+	local repo="$WORK/repo-stop"
+	mkdir -p "$(dirname "$MIGRATE_UNIT")"
+	: >"$MIGRATE_UNIT"
+	: >"$MIGRATE_STUBS/refuse-disable"
+	TEST_HOME="$MIGRATE_HOME"
+	TEST_STUBS="$MIGRATE_STUBS"
+	run_install "$repo" --uninstall --profiles default --skip-extension
+	rm -f "$MIGRATE_STUBS/refuse-disable"
+	assert_rc_zero
+	assert_stderr_contains "Job for hermes-review-broker.service failed"
+	assert_stderr_contains "systemctl --user disable --now hermes-review-broker.service"
+	assert_absent "rm -f $MIGRATE_UNIT"
+	if [[ ! -e $MIGRATE_UNIT ]]; then
+		fail "the unit file of a unit that did not stop was deleted"
+	fi
+	# Everything after it still ran.
+	assert_contains "plugins disable vscode-review"
+	rm -f "$MIGRATE_UNIT"
+	pass "$CASE"
+}
+
+# The broker the plugin started is stopped through its own CLI, with the
+# plugin directory on PYTHONPATH, and its data stays.
+case_uninstall_stops_the_broker() {
+	CASE="uninstall stops a running broker and keeps its data"
+	local repo="$WORK/repo-stop"
+	rm -f "$MIGRATE_HOME/stop.log"
+	TEST_HOME="$MIGRATE_HOME"
+	TEST_STUBS="$MIGRATE_STUBS"
+	run_install "$repo" --uninstall --profiles default --skip-extension
+	assert_rc_zero
+	assert_order \
+		"env PYTHONPATH=$repo/plugin/vscode-review HERMES_REVIEW_HOME=$MIGRATE_HOME/.hermes/plugin-data/vscode-review HERMES_REVIEW_PORT=47913 $repo/broker/.venv/bin/python -m hermes_review_broker stop" \
+		"plugins disable vscode-review"
+	if ! grep -qx -- "-m hermes_review_broker stop PYTHONPATH=$repo/plugin/vscode-review" "$MIGRATE_HOME/stop.log"; then
+		fail "the broker's stop command did not run: $(cat "$MIGRATE_HOME/stop.log" 2>/dev/null)"
+	fi
+	if [[ ! -e $MIGRATE_HOME/.hermes/plugin-data/vscode-review/broker.db ]]; then
+		fail "the uninstall deleted the broker's data"
+	fi
+	pass "$CASE"
+}
+
+# Without the broker project's venv, any python3 that has aiohttp will do.
+case_uninstall_stops_the_broker_with_python3() {
+	CASE="uninstall without the broker venv stops it with a python3 that has aiohttp"
+	local repo="$WORK/repo-ext"
+	TEST_HOME="$MIGRATE_HOME"
+	TEST_STUBS="$WORK/stubs-aiohttp"
+	run_install "$repo" --dry-run --uninstall --profiles default --skip-extension
+	assert_rc_zero
+	assert_no_stub_ran
+	assert_contains "HERMES_REVIEW_PORT=47913 $WORK/stubs-aiohttp/python3 -m hermes_review_broker stop"
+	pass "$CASE"
+}
+
+case_uninstall_without_aiohttp_warns() {
+	CASE="uninstall with no python that has aiohttp says it cannot stop the broker"
+	local repo="$WORK/repo-ext"
+	TEST_STUBS="$WORK/stubs-noaiohttp"
+	run_install "$repo" --dry-run --uninstall --profiles default --skip-extension
+	assert_rc_zero
+	assert_no_stub_ran
+	assert_stderr_contains "cannot stop a running broker"
+	assert_absent "hermes_review_broker stop"
+	assert_contains "plugins disable vscode-review"
+	pass "$CASE"
+}
+
+# macOS has no systemd: the old-unit step is skipped with a note, and nothing
+# else changes.
+case_macos_without_systemctl() {
+	CASE="a PATH without systemctl skips the systemd step with a note"
+	local repo="$WORK/repo-ext" flags
+	for flags in "" "--uninstall"; do
+		TEST_HOME="$MAC_HOME"
+		TEST_STUBS="$MAC_BIN"
+		TEST_PATH="$MAC_BIN"
+		# shellcheck disable=SC2086 # empty or one flag, split on purpose
+		run_install "$repo" --dry-run --profiles default $flags
+		assert_rc_zero
+		assert_no_stub_ran
+		assert_contains "systemctl not found"
+		assert_absent "+ systemctl"
+		assert_contains "plugins"
+	done
 	pass "$CASE"
 }
 
@@ -453,15 +663,6 @@ case_full_install_touches_nothing() {
 	assert_path_absent "$repo/broker/.venv"
 	assert_path_absent "$repo/.vsix"
 	assert_path_absent "$repo/extension/node_modules"
-	pass "$CASE"
-}
-
-case_uv_fallback() {
-	CASE="broken uv shim falls back to the newest mise install"
-	# Same run as above; asserted separately because it is its own claim.
-	assert_contains "$MISE_UV"
-	assert_absent "$STUBS/uv sync"
-	assert_stderr_contains "does not run; trying mise installs"
 	pass "$CASE"
 }
 
@@ -494,7 +695,7 @@ case_skip_extension() {
 	run_install "$repo" --dry-run --skip-extension
 	assert_rc_zero
 	assert_no_stub_ran
-	assert_contains "install-unit"
+	assert_contains "plugins enable vscode-review"
 	assert_absent "npm ci"
 	assert_absent "--install-extension"
 	pass "$CASE"
@@ -551,10 +752,6 @@ case_uninstall() {
 	assert_rc_zero
 	assert_no_stub_ran
 	assert_order \
-		"systemctl --user stop hermes-review-broker.service" \
-		"systemctl --user disable hermes-review-broker.service" \
-		"rm -f $FAKE_HOME/.config/systemd/user/hermes-review-broker.service" \
-		"systemctl --user daemon-reload" \
 		"env HERMES_HOME=$DEFAULT_HOME $STUBS/hermes plugins disable vscode-review" \
 		"env HERMES_HOME=$DEFAULT_HOME $STUBS/hermes config unset plugins.entries.vscode-review.allow_gateway_injection" \
 		"rm -f $DEFAULT_HOME/plugins/vscode-review" \
@@ -685,24 +882,6 @@ case_uninstall_tolerates_disable_failure() {
 	pass "$CASE"
 }
 
-case_uninstall_failed_stop_is_fatal() {
-	CASE="a unit that is active and will not stop stops the uninstall"
-	local repo="$WORK/repo-ext"
-	TEST_HOME="$STOPFAIL_HOME"
-	TEST_STUBS="$STOPFAIL_STUBS"
-	run_install "$repo" --uninstall
-	if ((RC == 0)); then
-		fail "exit 0 after the stop failed"
-	fi
-	assert_stderr_contains "Job for hermes-review-broker.service failed"
-	assert_stderr_absent "continuing"
-	# The unit file must not be deleted out from under a running broker, and
-	# nothing past the broker section may run.
-	assert_absent "rm -f $STOPFAIL_HOME/.config/systemd/user/hermes-review-broker.service"
-	assert_absent "plugins disable"
-	pass "$CASE"
-}
-
 case_uninstall_without_python3() {
 	CASE="--uninstall without python3 warns and skips the extension"
 	local repo="$WORK/repo-ext"
@@ -784,7 +963,6 @@ case_worktree_allowed() {
 	run_install "$WT_LINKED" --dry-run --allow-worktree
 	assert_rc_zero
 	assert_no_stub_ran
-	assert_contains "install-unit"
 	assert_contains "ln -sfn $WT_LINKED/plugin/vscode-review"
 	pass "$CASE"
 }
@@ -922,10 +1100,28 @@ exit 0
 EOF
 	chmod +x "$WORK/repo-verify/broker/.venv/bin/python"
 	printf 'not really a zip\n' >"$WORK/repo-verify/.vsix/hermes-review.vsix"
+	# The repo the migration and stop cases use: its broker venv python only
+	# writes down how it was called, so a real uninstall can run it.
+	make_repo "$WORK/repo-stop" without-extension
+	mkdir -p "$WORK/repo-stop/broker/.venv/bin"
+	cat >"$WORK/repo-stop/broker/.venv/bin/python" <<'EOF'
+#!/usr/bin/env bash
+echo "$* PYTHONPATH=${PYTHONPATH:-}" >>"$HOME/stop.log"
+exit 0
+EOF
+	chmod +x "$WORK/repo-stop/broker/.venv/bin/python"
 
 	case_full_install
 	case_full_install_touches_nothing
-	case_uv_fallback
+	case_no_install_unit_anywhere
+	case_migration_install_removes_the_old_unit
+	case_migration_uninstall_removes_the_old_unit
+	case_migration_absent_is_a_no_op
+	case_migration_refused_stop_only_warns
+	case_uninstall_stops_the_broker
+	case_uninstall_stops_the_broker_with_python3
+	case_uninstall_without_aiohttp_warns
+	case_macos_without_systemctl
 	case_single_profile
 	case_missing_profile
 	case_profile_glob
@@ -942,7 +1138,6 @@ EOF
 	case_uninstall_without_python3
 	case_uninstall_tolerates_unset_failure
 	case_uninstall_tolerates_disable_failure
-	case_uninstall_failed_stop_is_fatal
 	case_worktree_refused
 	case_worktree_allowed
 	case_canonical_checkout_runs

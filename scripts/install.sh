@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Install (or remove) the three parts of the VS Code review stack: the broker
-# systemd user service, the Hermes plugin (one symlink per profile) and the
-# VS Code extension.
+# Install (or remove) the VS Code review stack: the Hermes plugin (one
+# symlink per profile) and the VS Code extension. The review broker is not
+# installed: the plugin starts it on its own. What this script does about the
+# broker is take out the systemd unit earlier versions installed, and, on
+# uninstall, stop the broker the plugin started.
 #
 # Nothing here is clever: every mutating command goes through run(), which
 # prints it prefixed "+ " and, under --dry-run, prints it instead of running
@@ -18,15 +20,17 @@ ALLOW_WORKTREE=0
 PROFILES="${HERMES_REVIEW_PROFILES:-default assistant}"
 
 PLUGIN_ID="vscode-review"
+# The systemd user unit earlier versions installed; only ever removed now.
 UNIT_NAME="hermes-review-broker.service"
 UNIT_FILE="$HOME/.config/systemd/user/$UNIT_NAME"
 BROKER_HOME="${HERMES_REVIEW_HOME:-$HOME/.hermes/plugin-data/vscode-review}"
 BROKER_PORT="${HERMES_REVIEW_PORT:-47913}"
+# The broker project's dev venv, if there is one: the uninstall prefers it
+# for running the broker's own stop command.
 BROKER_PYTHON="$REPO_ROOT/broker/.venv/bin/python"
 # Written by the extension's "package" script, at the repo root — outside the
 # directory vsce packages.
 VSIX_REL=".vsix/hermes-review.vsix"
-TOKEN_WAIT_SECONDS=10
 # Where WSL mounts the Windows drives. Only the tests override it: they need a
 # fake drive they are allowed to write to, and the real /mnt/c is not that.
 MOUNT_ROOT="${HERMES_REVIEW_MOUNT_ROOT:-/mnt}"
@@ -37,7 +41,6 @@ WINDOWS_CODE_GLOBS=(
 	"$MOUNT_ROOT/c/Program Files/Microsoft VS Code/bin/code"
 )
 
-UV=""
 HERMES_BIN=""
 CODE_BIN=""
 
@@ -53,28 +56,34 @@ usage: scripts/install.sh [--dry-run] [--profiles "default assistant"]
                      works too, and HERMES_REVIEW_PROFILES sets the default.
   --skip-extension   do not build or install the VS Code extension
   --extension-only   only rebuild and reinstall the VS Code extension (the
-                     development loop; broker and plugin are left alone)
+                     development loop; the plugin is left alone)
   --allow-worktree   install from a linked git worktree anyway (see below)
-  --uninstall        reverse every step (the broker's data directory is kept)
+  --uninstall        reverse every step and stop the running broker (its
+                     data directory is kept)
   -h, --help         this text
+
+The review broker is not installed by this script: the Hermes plugin starts
+it on 127.0.0.1 the first time it needs it. Both install and uninstall remove
+the hermes-review-broker.service systemd user unit earlier versions
+installed, if it is there (skipped where there is no systemctl, e.g. macOS).
 
 environment:
   HERMES_REVIEW_PROFILES  default profile list, overridden by --profiles
-  HERMES_REVIEW_HOME      broker data directory this script waits on
+  HERMES_REVIEW_HOME      broker data directory the uninstall's stop uses
                           (default ~/.hermes/plugin-data/vscode-review)
-  HERMES_REVIEW_PORT      broker port this script prints (default 47913)
+  HERMES_REVIEW_PORT      broker port the uninstall stops and the next steps
+                          print (default 47913)
   CODE                    path to the VS Code CLI
 
   HERMES_REVIEW_HOME and HERMES_REVIEW_PORT change only what this script
-  looks at. The installed service does not inherit your shell, so moving
-  either for real also needs them in the unit's own environment — see the
-  README.
+  looks at. The broker the plugin starts reads them from the environment of
+  the Hermes process that starts it.
 
-  The unit's ExecStart and every profile's plugin symlink are absolute paths
-  into the checkout this script is run from, so an install from a linked git
-  worktree breaks the moment that worktree goes. Installing from one is
-  refused unless --allow-worktree says you meant it; an uninstall is not,
-  because it only removes what is under your home directory.
+  Every profile's plugin symlink is an absolute path into the checkout this
+  script is run from, so an install from a linked git worktree breaks the
+  moment that worktree goes. Installing from one is refused unless
+  --allow-worktree says you meant it; an uninstall is not, because it only
+  removes what is under your home directory.
 EOF
 }
 
@@ -190,55 +199,6 @@ parse_args() {
 
 # --- tool resolution -------------------------------------------------------
 
-# The mise shim for uv is on PATH here but exits non-zero with "No version is
-# set", so a bare `command -v uv` finds a uv that cannot run. Anything we pick
-# has to answer `--version` first.
-usable() { "$1" --version >/dev/null 2>&1; }
-
-newest_mise_uv() {
-	local candidates=() entry path version
-	while IFS= read -r entry; do
-		if [[ -n $entry ]]; then candidates+=("$entry"); fi
-	done < <(
-		shopt -s nullglob
-		for path in "$HOME"/.local/share/mise/installs/uv/*/uv-*/uv; do
-			[[ -x $path ]] || continue
-			version="${path#*/installs/uv/}"
-			version="${version%%/*}"
-			# Skip the "latest"/"0"/"0.13" aliases: only real versions sort.
-			[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
-			printf '%s\t%s\n' "$version" "$path"
-		done | sort -V -k1,1
-	)
-	local i
-	for ((i = ${#candidates[@]} - 1; i >= 0; i--)); do
-		path="${candidates[i]#*$'\t'}"
-		if usable "$path"; then
-			printf '%s\n' "$path"
-			return 0
-		fi
-	done
-	return 1
-}
-
-resolve_uv() {
-	local found
-	found="$(command -v uv 2>/dev/null || true)"
-	if [[ -n $found ]] && usable "$found"; then
-		UV="$found"
-		return 0
-	fi
-	if [[ -n $found ]]; then
-		warn "uv on PATH ($found) does not run; trying mise installs"
-	fi
-	if found="$(newest_mise_uv)"; then
-		UV="$found"
-		return 0
-	fi
-	UV="uv"
-	missing_tool "no working uv found (PATH or ~/.local/share/mise/installs/uv)"
-}
-
 resolve_hermes() {
 	local found
 	found="$(command -v hermes 2>/dev/null || true)"
@@ -277,14 +237,8 @@ resolve_code() {
 	missing_tool "no VS Code CLI found (set CODE=/path/to/code)"
 }
 
-# Tools are resolved by the step that needs them, not up front: an uninstall
-# never runs uv, so a broken uv must not stop someone removing this.
-need_uv() {
-	[[ -n $UV ]] && return 0
-	resolve_uv
-	note "uv:     $UV"
-}
-
+# Tools are resolved by the step that needs them, not up front: a step
+# that is skipped must not fail for want of a tool it never runs.
 need_hermes() {
 	[[ -n $HERMES_BIN ]] && return 0
 	resolve_hermes
@@ -315,12 +269,12 @@ is_foreign_dir() { [[ -d $1 && ! -L $1 ]]; }
 # --- install ---------------------------------------------------------------
 
 # Everything this script installs points back at $REPO_ROOT by absolute
-# path: the unit's ExecStart is "$REPO_ROOT/broker/.venv/bin/python", and
-# each profile's plugin is a symlink to "$REPO_ROOT/plugin/vscode-review". A
-# linked worktree is a directory that exists to be removed, and the day it
-# is, the broker stops starting and the plugin stops loading in every
-# profile — quietly, because both are written to skip rather than raise. So
-# an install from one has to be asked for.
+# path: each profile's plugin is a symlink to "$REPO_ROOT/plugin/vscode-review",
+# and the broker the plugin starts is the copy inside that directory. A linked
+# worktree is a directory that exists to be removed, and the day it is, the
+# plugin stops loading in every profile and the broker stops starting —
+# quietly, because both are written to skip rather than raise. So an install
+# from one has to be asked for.
 #
 # `git rev-parse --git-dir` and `--git-common-dir` are the same directory in
 # a canonical checkout and differ in a linked worktree. A directory that is
@@ -335,14 +289,14 @@ refuse_linked_worktree() {
 	[[ $gitdir == "$common" ]] && return 0
 	canonical="${common%/.git}"
 	die "$REPO_ROOT is a linked git worktree.
-  The broker unit and every profile's plugin symlink would be absolute paths
-  into it, and they break — silently — the moment it is removed.
+  Every profile's plugin symlink (and the broker the plugin starts from it)
+  would be absolute paths into it, and they break — silently — the moment it is removed.
   Run this from the canonical checkout instead: $canonical
   Or pass --allow-worktree if you really mean to pin the install here."
 }
 
 # Pure inspection, run before the first mutating step: a refusal over one
-# profile must not leave the broker installed and the earlier profiles linked.
+# profile must not leave the earlier profiles linked.
 preflight_plugin_dirs() {
 	local profile home dest profiles
 	read -ra profiles <<<"$PROFILES"
@@ -356,41 +310,34 @@ preflight_plugin_dirs() {
 	done
 }
 
-# The token file survives a previous install, so its existence alone proves
-# nothing about the broker we just restarted: the unit has to be active too.
-wait_for_token() {
-	local token="$BROKER_HOME/token"
-	if ((DRY_RUN)); then
-		run_note "wait up to ${TOKEN_WAIT_SECONDS}s for $UNIT_NAME to be active with $token"
+# Earlier versions ran the broker as this systemd user unit. The plugin now
+# starts the broker itself, and an old unit left running would hold the port
+# with a broker that predates the health check the plugin relies on, so the
+# plugin could neither use it nor replace it. Install and uninstall both take
+# it out.
+#
+# Warn-only, because the unit is leftover state, not something this install
+# needs: every step is tolerated. The one thing that is not done after a
+# failure is deleting the unit file, since a unit that did not stop is still
+# serving and its file is the only handle left to stop it by.
+remove_old_unit() {
+	printf '\n== old broker service ==\n'
+	if ! command -v systemctl >/dev/null 2>&1; then
+		run_note "systemctl not found (no systemd here, e.g. macOS); nothing to migrate"
 		return 0
 	fi
-	local i
-	for ((i = 0; i < TOKEN_WAIT_SECONDS; i++)); do
-		if [[ -f $token ]] && systemctl --user is-active --quiet "$UNIT_NAME"; then
-			return 0
-		fi
-		sleep 1
-	done
-	if ! systemctl --user is-active --quiet "$UNIT_NAME"; then
-		warn "$UNIT_NAME is not active after ${TOKEN_WAIT_SECONDS}s; check: systemctl --user status $UNIT_NAME"
+	if [[ ! -e $UNIT_FILE && ! -L $UNIT_FILE ]]; then
+		run_note "no old $UNIT_NAME at $UNIT_FILE; nothing to migrate"
 		return 0
 	fi
-	warn "no token at $token after ${TOKEN_WAIT_SECONDS}s; check: journalctl --user -u $UNIT_NAME -n 50"
-}
-
-install_broker() {
-	printf '\n== broker ==\n'
-	need_uv
-	run_in "$REPO_ROOT/broker" "$UV" sync
-	run "$BROKER_PYTHON" -m hermes_review_broker install-unit
-	run systemctl --user daemon-reload
-	run systemctl --user enable "$UNIT_NAME"
-	# enable --now does nothing to an already-running unit, so a re-run after
-	# changing broker/ would leave the old code serving. restart also starts a
-	# stopped unit, so enable (link only) plus restart covers both a first
-	# install and a re-run, and starts the broker exactly once either way.
-	run systemctl --user restart "$UNIT_NAME"
-	wait_for_token
+	local before="$TOLERATED"
+	run_tolerant systemctl --user disable --now "$UNIT_NAME"
+	if ((TOLERATED > before)); then
+		warn "$UNIT_NAME did not stop; $UNIT_FILE is left in place. Stop it by hand: systemctl --user disable --now $UNIT_NAME"
+		return 0
+	fi
+	run_tolerant rm -f "$UNIT_FILE"
+	run_tolerant systemctl --user daemon-reload
 }
 
 install_plugin() {
@@ -606,18 +553,19 @@ next_steps() {
 	cat <<EOF
 
 == next steps ==
-0. The unit and the plugin symlinks point into this checkout:
+0. The plugin symlinks point into this checkout, and the plugin starts the
+   broker from it:
      $REPO_ROOT
    Move it, delete it, or merge and remove the worktree, and both break —
    re-run this script from wherever the checkout then lives.
 1. Restart the Hermes desktop app (and 'hermes gateway restart') so the plugin
-   and its hooks load.
+   and its hooks load. The plugin starts the review broker on 127.0.0.1 as it
+   loads; it keeps running in the background and logs to
+   $BROKER_HOME/broker.log
 2. In VS Code run the command "Hermes Review: Connect".
-3. Check the broker answers:
-   curl -s -o /dev/null -w '%{http_code}' \\
-     -H "Authorization: Bearer \$($BROKER_PYTHON -m hermes_review_broker token)" \\
-     http://127.0.0.1:$BROKER_PORT/v1/tree
-   Expect 200.
+3. Check the broker answers (no token needed):
+     curl -s http://127.0.0.1:$BROKER_PORT/v1/health
+   Expect {"service": "hermes-review-broker", ...}.
 EOF
 }
 
@@ -637,23 +585,39 @@ print(value if isinstance(value, str) else "")
 ' "$1" "$2"
 }
 
-uninstall_broker() {
-	printf '\n== broker ==\n'
-	# Stopping and disabling are split because only one of them is safe to
-	# tolerate. A stop that fails on a unit that is actually running must be
-	# fatal: deleting the unit file under a live broker leaves it serving
-	# with nothing left to stop it by. Stopping a unit that is not active (or
-	# was never installed) is already the state we want, so that exit is
-	# tolerated. `disable` is tolerated outright — it exits 1 for a unit that
-	# was never installed, which is a fine state to be uninstalling from.
-	if ((DRY_RUN == 0)) && systemctl --user is-active --quiet "$UNIT_NAME"; then
-		run systemctl --user stop "$UNIT_NAME"
-	else
-		run_tolerant systemctl --user stop "$UNIT_NAME"
+# A python that can run the broker's own CLI, which imports aiohttp: the
+# broker project's dev venv when there is one, else any python3 on PATH that
+# has aiohttp. Hermes's own Python has it too, but nothing here can find that
+# one reliably.
+broker_cli_python() {
+	if [[ -x $BROKER_PYTHON ]]; then
+		printf '%s\n' "$BROKER_PYTHON"
+		return 0
 	fi
-	run_tolerant systemctl --user disable "$UNIT_NAME"
-	run rm -f "$UNIT_FILE"
-	run systemctl --user daemon-reload
+	local found
+	found="$(command -v python3 2>/dev/null || true)"
+	if [[ -n $found ]] && "$found" -I -c 'import aiohttp' >/dev/null 2>&1; then
+		printf '%s\n' "$found"
+		return 0
+	fi
+	return 1
+}
+
+# The broker the plugin started keeps running after the plugin is gone, so
+# the uninstall asks it to stop. Its CLI finds the broker and its token through
+# the same two variables the plugin passed it. A broker that is not running is
+# fine (the CLI exits 0); one that will not stop is warned about, because
+# nothing else in the uninstall depends on it.
+stop_broker() {
+	printf '\n== broker ==\n'
+	local py
+	if ! py="$(broker_cli_python)"; then
+		warn "cannot stop a running broker: no python3 with aiohttp found. If one is running, end its process (python -m hermes_review_broker serve) by hand."
+		return 0
+	fi
+	run_tolerant env "PYTHONPATH=$REPO_ROOT/plugin/$PLUGIN_ID" \
+		"HERMES_REVIEW_HOME=$BROKER_HOME" "HERMES_REVIEW_PORT=$BROKER_PORT" \
+		"$py" -m hermes_review_broker stop
 }
 
 uninstall_plugin() {
@@ -728,18 +692,20 @@ main() {
 	printf 'profiles: %s\n' "$PROFILES"
 
 	if ((UNINSTALL)); then
-		uninstall_broker
+		remove_old_unit
+		stop_broker
 		uninstall_plugin
 		uninstall_extension
 		printf '\nThe broker data directory is left alone: %s\n' "$BROKER_HOME"
-		printf 'It holds broker.db and token. Remove it by hand if you want it gone.\n'
+		printf 'It holds broker.db, token and broker.log. Remove it by hand if you want it gone.\n'
 		return 0
 	fi
 
 	if ((EXTENSION_ONLY)); then
 		# The development loop: rebuild and reinstall the extension. Nothing
 		# it installs points back into this checkout (the vsix is copied), so
-		# the worktree refusal and the broker and plugin steps do not apply.
+		# the worktree refusal, the old-unit removal and the plugin steps do
+		# not apply.
 		install_extension
 		printf '\nRun "Developer: Reload Window" in VS Code to load the new build.\n'
 		return 0
@@ -747,7 +713,7 @@ main() {
 
 	refuse_linked_worktree
 	preflight_plugin_dirs
-	install_broker
+	remove_old_unit
 	install_plugin
 	install_extension
 	next_steps
