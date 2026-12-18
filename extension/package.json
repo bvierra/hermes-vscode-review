@@ -2,7 +2,7 @@
   "name": "hermes-review",
   "displayName": "Hermes Reviews",
   "description": "Review Hermes's working-tree snapshots as diffs, and comment on them.",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "private": true,
   "publisher": "hermes",
   "license": "MIT",
@@ -74,6 +74,14 @@
         "title": "Hermes Review: Open Live File"
       },
       {
+        "command": "hermesReview.revealInOS",
+        "title": "Reveal in File Explorer"
+      },
+      {
+        "command": "hermesReview.revealInExplorer",
+        "title": "Reveal in Explorer View"
+      },
+      {
         "command": "hermesReview.retryComment",
         "title": "Hermes Review: Retry Delivery"
       },
@@ -131,6 +139,14 @@
         {
           "command": "hermesReview.discardUnsent",
           "when": "false"
+        },
+        {
+          "command": "hermesReview.revealInOS",
+          "when": "false"
+        },
+        {
+          "command": "hermesReview.revealInExplorer",
+          "when": "false"
         }
       ],
       "view/title": [
@@ -149,7 +165,17 @@
         {
           "command": "hermesReview.openLiveFile",
           "when": "view == hermesReviews.sessions && viewItem == file",
-          "group": "navigation"
+          "group": "navigation@1"
+        },
+        {
+          "command": "hermesReview.revealInOS",
+          "when": "view == hermesReviews.sessions && viewItem == file",
+          "group": "navigation@2"
+        },
+        {
+          "command": "hermesReview.revealInExplorer",
+          "when": "view == hermesReviews.sessions && viewItem == file",
+          "group": "navigation@3"
         },
         {
           "command": "hermesReview.closeRow",

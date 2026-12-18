@@ -322,6 +322,14 @@ export function activate(context: vscode.ExtensionContext): void {
       (target?: unknown) => openLiveFile(target, comments),
     ),
     vscode.commands.registerCommand(
+      "hermesReview.revealInOS",
+      (target?: unknown) => revealLiveFile(target, comments, "revealFileInOS"),
+    ),
+    vscode.commands.registerCommand(
+      "hermesReview.revealInExplorer",
+      (target?: unknown) => revealLiveFile(target, comments, "revealInExplorer"),
+    ),
+    vscode.commands.registerCommand(
       "hermesReview.replyComment",
       (reply: vscode.CommentReply) => comments.reply(reply),
     ),
@@ -521,12 +529,57 @@ async function openLiveFile(
   target: unknown,
   comments: ReviewComments,
 ): Promise<void> {
+  const uri = await liveFileUri(target, comments);
+  if (uri === undefined) {
+    return;
+  }
+  try {
+    const document = await vscode.workspace.openTextDocument(uri);
+    await vscode.window.showTextDocument(document, { preview: false });
+  } catch (error) {
+    vscode.window.showErrorMessage(
+      `Hermes Review: could not open ${uri.fsPath}: ${messageOf(error)}`,
+    );
+  }
+}
+
+/**
+ * Show the file on disk behind a snapshot row in the OS file manager
+ * (Explorer, Finder) or in VS Code's own Explorer view, through VS Code's
+ * built-in reveal commands.
+ */
+async function revealLiveFile(
+  target: unknown,
+  comments: ReviewComments,
+  how: "revealFileInOS" | "revealInExplorer",
+): Promise<void> {
+  const uri = await liveFileUri(target, comments);
+  if (uri === undefined) {
+    return;
+  }
+  try {
+    await vscode.commands.executeCommand(how, uri);
+  } catch (error) {
+    vscode.window.showErrorMessage(
+      `Hermes Review: could not reveal ${uri.fsPath}: ${messageOf(error)}`,
+    );
+  }
+}
+
+/**
+ * The real file behind a snapshot row or diff, as a URI this window can use.
+ * Says why when there is none, and returns `undefined`.
+ */
+async function liveFileUri(
+  target: unknown,
+  comments: ReviewComments,
+): Promise<vscode.Uri | undefined> {
   const live = await liveFileOf(target, comments);
   if (live === undefined) {
     vscode.window.showInformationMessage(
-      "Hermes Review: open a snapshot diff, or pick a file under a snapshot, to open the live file.",
+      "Hermes Review: open a snapshot diff, or pick a file under a snapshot, to reach the live file.",
     );
-    return;
+    return undefined;
   }
   const file = liveFileTarget(
     (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri),
@@ -537,20 +590,11 @@ async function openLiveFile(
     vscode.window.showInformationMessage(
       `Hermes Review: no open folder can reach ${live.repoRoot}/${live.path}.`,
     );
-    return;
+    return undefined;
   }
-  try {
-    // A UNC path and a local path both go through Uri.file: the first is a
-    // Windows share, the second this machine's own filesystem.
-    const document = await vscode.workspace.openTextDocument(
-      vscode.Uri.file(file.path),
-    );
-    await vscode.window.showTextDocument(document, { preview: false });
-  } catch (error) {
-    vscode.window.showErrorMessage(
-      `Hermes Review: could not open ${file.path}: ${messageOf(error)}`,
-    );
-  }
+  // A UNC path and a local path both go through Uri.file: the first is a
+  // Windows share, the second this machine's own filesystem.
+  return vscode.Uri.file(file.path);
 }
 
 /** The repo root and path a command argument names, if it names one. */

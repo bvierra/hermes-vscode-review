@@ -48,6 +48,20 @@ describe("what the extension contributes to the UI", () => {
     expect(row?.when).toContain("viewItem == file");
   });
 
+  it("offers revealing a file row in the OS file manager and the Explorer view", () => {
+    const onRows = pkg.contributes.menus["view/item/context"] ?? [];
+    for (const command of [
+      "hermesReview.revealInOS",
+      "hermesReview.revealInExplorer",
+    ]) {
+      const row = onRows.find((entry) => entry.command === command);
+      expect(row?.when, command).toContain("viewItem == file");
+      // Only meaningful with a file row, so hidden from the palette.
+      const palette = pkg.contributes.menus["commandPalette"] ?? [];
+      expect(palette.find((entry) => entry.command === command)?.when).toBe("false");
+    }
+  });
+
   it("gives Refresh an icon, so it sits in the view's title bar", () => {
     const refresh = pkg.contributes.commands.find(
       (command) => command.command === "hermesReview.refresh",

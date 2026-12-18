@@ -134,7 +134,8 @@ through `code.cmd`.
 
 When Hermes asks for a review, the sidebar opens with that snapshot expanded to its changed files,
 and nothing else opens: click a file to open its diff. (To have the diffs open at once instead, turn
-on `hermesReview.openDiffsOnRequest`.) Right-click a repo or session row for:
+on `hermesReview.openDiffsOnRequest`.) Right-click a file row to open the live file, or to reveal it
+in File Explorer (Finder on a Mac) or in VS Code's Explorer view. Right-click a repo or session row for:
 - **Close**: hides it and closes its diff tabs. Closing a repo closes every session in it. It comes
   back when Hermes takes a newer snapshot.
 - **Rename…**: shows it under a name of your choice. Leave the name empty to go back to the
