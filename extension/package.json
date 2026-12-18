@@ -2,7 +2,7 @@
   "name": "hermes-review",
   "displayName": "Hermes Reviews",
   "description": "Review Hermes's working-tree snapshots as diffs, and comment on them.",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "private": true,
   "publisher": "hermes",
   "license": "MIT",
@@ -238,6 +238,11 @@
           "type": "string",
           "default": "http://127.0.0.1:47913",
           "description": "Base URL of the Hermes review broker."
+        },
+        "hermesReview.openDiffsOnRequest": {
+          "type": "boolean",
+          "default": false,
+          "description": "When Hermes asks for a review, open its diffs at once (up to 10). Off: show the snapshot's changed files in Hermes Reviews and open a diff only when you pick a file."
         }
       }
     }

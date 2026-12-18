@@ -18,6 +18,8 @@ import { labelOf, type DisplayNames } from "./names";
 import { TreeCache } from "./treecache";
 import {
   buildTree,
+  findNode,
+  parentIndex,
   pruneDetails,
   snapshotDetailOf,
   type SnapshotDetail,
@@ -43,8 +45,11 @@ export class SessionsTree implements vscode.TreeDataProvider<TreeNode> {
     // `snapshot.created` has just added, and nothing would bring them back.
     (nodes) => {
       pruneDetails(this.details, nodes);
+      this.parents = parentIndex(nodes);
     },
   );
+  /** Each row's parent in the current tree, for `reveal`. */
+  private parents = new Map<string, TreeNode>();
   /** What the snapshot events said, which the tree route does not serve. */
   private readonly details = new Map<string, SnapshotDetail>();
 
@@ -113,6 +118,16 @@ export class SessionsTree implements vscode.TreeDataProvider<TreeNode> {
       return node.children ?? [];
     }
     return await this.roots.get();
+  }
+
+  getParent(node: TreeNode): TreeNode | undefined {
+    return this.parents.get(node.id);
+  }
+
+  /** The row of a snapshot, read from a fresh tree; `undefined` if absent. */
+  async findSnapshot(snapshotId: string): Promise<TreeNode | undefined> {
+    this.refresh();
+    return findNode(await this.roots.get(), `snapshot:${snapshotId}`);
   }
 
   private async load(): Promise<TreeNode[]> {

@@ -132,7 +132,9 @@ through `code.cmd`.
 - a session shows its kind (desktop, cli, tui or kanban) and whether it is live, detached or done;
 - a ★ marks a snapshot Hermes asked you to review, with its note.
 
-Click a file to open its diff. Right-click a repo or session row for:
+When Hermes asks for a review, the sidebar opens with that snapshot expanded to its changed files,
+and nothing else opens: click a file to open its diff. (To have the diffs open at once instead, turn
+on `hermesReview.openDiffsOnRequest`.) Right-click a repo or session row for:
 - **Close**: hides it and closes its diff tabs. Closing a repo closes every session in it. It comes
   back when Hermes takes a newer snapshot.
 - **Rename…**: shows it under a name of your choice. Leave the name empty to go back to the
@@ -276,7 +278,9 @@ that starts it, so set these where Hermes runs:
 | `HERMES_REVIEW_PORT` | `47913` | Only for a broker you start yourself. One the plugin starts listens on `broker_url`'s port. |
 | `HERMES_REVIEW_RETENTION_DAYS` | `30` | Sessions idle this long are purged, except a session that still has an unsent draft. `0` turns purging off. |
 
-**Extension** (VS Code settings): `hermesReview.brokerUrl`, default `http://127.0.0.1:47913`. The
+**Extension** (VS Code settings): `hermesReview.brokerUrl`, default `http://127.0.0.1:47913`;
+`hermesReview.openDiffsOnRequest`, default off (a review request lists its files in the sidebar
+rather than opening up to 10 diffs). The
 token is looked up in `$HERMES_REVIEW_HOME/token`, then in the WSL home over `\\wsl.localhost`, then in
 `~/.hermes/plugin-data/vscode-review/token` on the machine VS Code runs on; failing all three,
 **Hermes Review: Connect** asks you to paste it (`mise run broker:token` prints it).

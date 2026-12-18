@@ -252,3 +252,39 @@ function timeOf(createdAt: number): string {
   const pad = (value: number): string => String(value).padStart(2, "0");
   return `${pad(when.getHours())}:${pad(when.getMinutes())}`;
 }
+
+/** The node with this id anywhere in the tree, or `undefined`. */
+export function findNode(
+  nodes: readonly TreeNode[],
+  id: string,
+): TreeNode | undefined {
+  for (const node of nodes) {
+    if (node.id === id) {
+      return node;
+    }
+    const found = findNode(node.children ?? [], id);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Each node's parent, by the child's id. Top-level nodes have none.
+ *
+ * VS Code needs a node's parent to reveal it in a tree it has not expanded.
+ */
+export function parentIndex(
+  nodes: readonly TreeNode[],
+  parent?: TreeNode,
+  index: Map<string, TreeNode> = new Map(),
+): Map<string, TreeNode> {
+  for (const node of nodes) {
+    if (parent !== undefined) {
+      index.set(node.id, parent);
+    }
+    parentIndex(node.children ?? [], node, index);
+  }
+  return index;
+}

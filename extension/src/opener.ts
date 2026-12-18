@@ -79,6 +79,11 @@ export interface OpenDeps {
   readonly showMessage: (text: string) => void;
   /** Shared by everything in one burst; a request on its own gets its own. */
   readonly budget?: DiffBudget;
+  /**
+   * Show the request's snapshot in the sidebar instead of opening its diffs.
+   * When given, no diff opens until the reviewer picks a file.
+   */
+  readonly revealSnapshot?: (request: ReviewRequest) => Promise<void>;
 }
 
 /** Where a window remembers the snapshots it has already opened. */
@@ -171,11 +176,13 @@ export function decideRequest(
 }
 
 /**
- * Open the diffs of a review request, if it is this window's to open.
+ * Act on a review request, if it is this window's.
  *
- * The request's `paths` win when it named any: that is the subset Hermes
- * asked about. Past `MAX_AUTO_DIFFS` the rest stay in the sidebar rather than
- * burying the editor in tabs.
+ * With `revealSnapshot` the snapshot is shown in the sidebar with its changed
+ * files, and nothing opens until the reviewer picks one. Otherwise its diffs
+ * open: the request's `paths` win when it named any, as that is the subset
+ * Hermes asked about, and past `MAX_AUTO_DIFFS` the rest stay in the sidebar
+ * rather than burying the editor in tabs.
  */
 export async function openReviewRequest(
   request: ReviewRequest,
@@ -193,6 +200,10 @@ export async function openReviewRequest(
     deps.showMessage(
       `${absent.join(", ")} is not in the snapshot's listed files`,
     );
+  }
+  if (deps.revealSnapshot !== undefined) {
+    await deps.revealSnapshot(request);
+    return;
   }
   const budget = deps.budget ?? new DiffBudget();
   const allowed = budget.take(files.length);

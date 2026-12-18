@@ -36,6 +36,8 @@ import type { TreeNode } from "./treemodel";
 
 /** The setting that says where the broker is. */
 const BROKER_URL = "hermesReview.brokerUrl";
+/** Setting: open a review request's diffs at once instead of listing them. */
+const OPEN_DIFFS_ON_REQUEST = "hermesReview.openDiffsOnRequest";
 const DEFAULT_BROKER_URL = "http://127.0.0.1:47913";
 
 /** Where this window remembers the snapshots it has already opened. */
@@ -164,8 +166,9 @@ export function activate(context: vscode.ExtensionContext): void {
   const tree = new SessionsTree(brokerSource, done, names);
   context.subscriptions.push(
     tree,
-    vscode.window.createTreeView(VIEW_ID, { treeDataProvider: tree }),
+    (treeView = vscode.window.createTreeView(VIEW_ID, { treeDataProvider: tree })),
   );
+  sessionsTree = tree;
 
   const comments = new ReviewComments(brokerSource);
   context.subscriptions.push(comments);
@@ -442,16 +445,45 @@ function pendingDeps(
 ): OpenDeps & { seen: SeenStore; ledger: SeenLedger } {
   const seen = seenStore(context);
   ledger ??= new SeenLedger(seen);
+  const openDiffs = vscode.workspace
+    .getConfiguration()
+    .get<boolean>(OPEN_DIFFS_ON_REQUEST, false);
   return {
     budget: burst,
     ledger,
     folders: wslFolders(),
     openDiff,
+    ...(openDiffs ? {} : { revealSnapshot }),
     showMessage: (text: string) => {
       vscode.window.showInformationMessage(text);
     },
     seen: seenStore(context),
   };
+}
+
+/** The sidebar and its view, set on activation. */
+let sessionsTree: SessionsTree | undefined;
+let treeView: vscode.TreeView<TreeNode> | undefined;
+
+/**
+ * Show a review request's snapshot in the sidebar, expanded to its changed
+ * files, without opening any of them: a diff opens when the reviewer picks a
+ * file.
+ */
+async function revealSnapshot(request: ReviewRequest): Promise<void> {
+  if (sessionsTree === undefined || treeView === undefined) {
+    return;
+  }
+  await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+  const node = await sessionsTree.findSnapshot(request.snapshot_id);
+  if (node !== undefined) {
+    await treeView.reveal(node, { select: true, focus: false, expand: true });
+  }
+  const count = (request.files ?? []).length;
+  vscode.window.showInformationMessage(
+    `Hermes asked for a review of snapshot #${request.seq}: ` +
+      `${count} changed file${count === 1 ? "" : "s"} in Hermes Reviews.`,
+  );
 }
 
 function seenStore(context: vscode.ExtensionContext): SeenStore {
